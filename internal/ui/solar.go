@@ -227,10 +227,13 @@ func (v *solarView) Render(a *App, width, height int) string {
 
 // placed is a planet with its position worked out, in pixels.
 type placed struct {
-	name string
-	w    *world
-	x, y float64
-	r    float64
+	name     string
+	w        *world
+	x, y     float64
+	r        float64
+	moons    moonSet
+	status   census
+	labelRow int
 }
 
 // layout fits the six planets next to the Sun. With enough height they
@@ -269,6 +272,7 @@ func (v *solarView) layout(w, h int) (sun placed, ps []placed, tight bool) {
 			}
 		}
 		p.r = max(p.w.size*unit/2, 1.5)
+		p.labelRow = int(p.y+p.r)/2 + 1
 		ps = append(ps, p)
 	}
 	return sun, ps, tight
@@ -278,6 +282,20 @@ func (v *solarView) draw(a *App, w, h int) []string {
 	c := newCanvas(w, h)
 	starfield(c, a.frame)
 	sun, ps, tight := v.layout(w, h)
+	for i := range ps {
+		p := &ps[i]
+		p.status = a.census(p.name)
+		p.moons = p.status.moons(p.name)
+		if p.moons.total > 0 {
+			// Leave space below the planet for the whole orbit if the lane allows it.
+			last := h - 2
+			if h >= 15 && i%2 == 0 {
+				last = h/2 - 2
+			}
+			p.labelRow = max(p.labelRow, min(last, int(math.Ceil((p.y+p.r+moonGap+moonRadius)/2))))
+		}
+	}
+	drawConstellations(c, sun, ps)
 
 	for _, p := range ps {
 		sel := v.selected() == p.name
@@ -292,63 +310,33 @@ func (v *solarView) draw(a *App, w, h int) []string {
 			c.set(int(sun.x+dist*math.Cos(th)), int(sun.y+dist*math.Sin(th))/2, "·", st, 1)
 		}
 
-		v.label(a, c, p, a.census(p.name), sel, tight)
+		v.label(a, c, p, p.status, sel, tight)
 	}
-	c.pixels(v.paint(a, w, h, sun, ps), 5)
 
 	// The Sun's own label sits under it, at the edge of the screen.
 	v.sunLabel(a, c, sun)
+	c.pixels(v.paint(a, c, sun, ps), systemID, 5)
 	return c.render()
 }
 
 // paint draws the Sun, the planets and their moons, or returns the last
 // painting if nothing in it has changed.
-func (v *solarView) paint(a *App, w, h int, sun placed, ps []placed) *pixels {
+func (v *solarView) paint(a *App, c *canvas, sun placed, ps []placed) *pixels {
 	t := a.clock()
-	cens := make([]census, len(ps))
-	for i, p := range ps {
-		cens[i] = a.census(p.name)
-	}
-	key := fmt.Sprint(w, h, t, cens)
+	scale := dotScale(c.w, c.h)
+	key := fmt.Sprint(c.w, c.h, scale, t, v.sel, ps)
 	if key == v.artKey {
 		return v.art
 	}
-	px := newPixels(w, h*2)
+	px := newPixels(c.w, c.h, scale)
 	v.art, v.artKey = px, key
 	px.paint(sun.w, sun.x, sun.y, sun.r, t*sun.w.spin)
-
-	for i, p := range ps {
-		// Moons pass behind the planet, so half are painted before it and half
-		// after.
-		cen := cens[i]
-		moons := cen.down + cen.warn
-		if p.name == "alerts" || p.name == "events" {
-			moons = cen.down // these two are made of problems already
-		}
-		moons = min(moons, 5)
-		moon := func(front bool) {
-			for m := 0; m < moons; m++ {
-				phi := t*0.35 + float64(i) + 2*math.Pi*float64(m)/float64(moons)
-				if (math.Sin(phi) > 0) != front {
-					continue
-				}
-				col := hexRGB(0xffc777)
-				if m < cen.down {
-					col = hexRGB(0xff5f6d)
-				}
-				mr := p.r*max(1, p.w.ring*0.8) + 2.5
-				mx, my := int(p.x+mr*math.Cos(phi)), int(p.y+mr*0.45*math.Sin(phi))
-				px.set(mx, my, col)
-				if p.r >= 4 {
-					px.set(mx+1, my, col)
-					px.set(mx, my+1, col)
-					px.set(mx+1, my+1, col)
-				}
-			}
-		}
-		moon(false)
+	for _, p := range ps {
 		px.paint(p.w, p.x, p.y, p.r, t*p.w.spin)
-		moon(true)
+	}
+	// Paint after all the planets so the orbit can avoid nearby sprites.
+	for i, p := range ps {
+		p.drawMoons(px, c, t*0.35+float64(i))
 	}
 	return px
 }
@@ -373,7 +361,7 @@ func (v *solarView) label(a *App, c *canvas, p placed, cen census, sel, tight bo
 		sub, st = "none", sFaint
 	}
 
-	y := int(p.y+p.r)/2 + 1
+	y := p.labelRow
 	nst := p.w.style().Bold(true)
 	if sel {
 		name = " " + name + " "

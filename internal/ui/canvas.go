@@ -10,8 +10,9 @@ import (
 // canvas is a grid of single-width cells. Every write has a priority and never
 // overwrites a higher one, so drawing order does not matter.
 type canvas struct {
-	w, h  int
-	cells [][]canvasCell
+	w, h   int
+	cells  [][]canvasCell
+	upload string
 }
 
 type canvasCell struct {
@@ -49,13 +50,13 @@ func (c *canvas) text(x, y int, s string, st lipgloss.Style, prio int) {
 }
 
 // pixels lays a pixel grid of the same width over the canvas.
-func (c *canvas) pixels(p *pixels, prio int) {
-	for row := 0; row < (p.h+1)/2; row++ {
-		for x := 0; x < p.w; x++ {
-			if g, seq, ok := p.cell(x, row); ok {
-				c.put(x, row, canvasCell{s: g, seq: seq, key: "px" + seq, prio: prio})
-			}
-		}
+func (c *canvas) pixels(p *pixels, id, prio int) {
+	if p.cells == nil {
+		p.encode(id)
+	}
+	c.upload = p.upload
+	for _, cell := range p.cells {
+		c.put(cell.x, cell.y, canvasCell{s: cell.glyph, seq: cell.seq, key: "px" + cell.seq, prio: prio})
 	}
 }
 
@@ -91,6 +92,9 @@ func (c *canvas) render() []string {
 		flush()
 		out[y] = b.String()
 	}
+	if c.upload != "" {
+		out[0] = c.upload + out[0]
+	}
 	return out
 }
 
@@ -106,19 +110,26 @@ func hash(x, y int) uint32 {
 	return h ^ (h >> 16)
 }
 
-// starfield draws a few faint stars in the background.
+// The faintest stars are most numerous. Vary brightness without changing
+// positions when the view refreshes.
 func starfield(c *canvas, frame int) {
 	for y := 0; y < c.h; y++ {
 		for x := 0; x < c.w; x++ {
 			h := hash(x, y)
-			if h%113 != 0 {
+			if h%24 != 0 {
 				continue
 			}
-			st := sFaint
-			if (int(h>>8)+frame/4)%11 == 0 {
+			glyph, st := "·", sFaint
+			if h%96 == 0 {
+				glyph, st = "⋆", sOrbit
+			}
+			if h%432 == 0 {
+				glyph, st = "✧", sMuted
+			}
+			if (int(h>>8)+frame/4)%13 == 0 {
 				st = sMuted
 			}
-			c.set(x, y, "⋆", st, 0)
+			c.set(x, y, glyph, st, 0)
 		}
 	}
 }
