@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"sort"
@@ -478,6 +479,25 @@ func (p *Proxmox) Power(ctx context.Context, vm VM, action PowerAction) (string,
 		return "", err
 	}
 	return Clean(upid), nil
+}
+
+// Command reaches a guest over ssh. Proxmox has no shell into a guest that an
+// API token can use, so this is the user's own ssh, with the address and user
+// from cloud-init for when the ssh config doesn't know the VM. addr, when set,
+// wins over the cloud-init address because it was seen working.
+func (p *Proxmox) Command(ctx context.Context, vm VM, what GuestCommand, addr string) (*exec.Cmd, error) {
+	var login Login
+	if base, err := p.guestPath(vm); err == nil {
+		// Without the config, ssh can still go by the name.
+		var cfg map[string]any
+		if p.get(ctx, base+"/config", &cfg) == nil {
+			login = cloudInitLogin(vm.Type, cfg)
+		}
+	}
+	if addr != "" {
+		login.Addr = addr
+	}
+	return sshCommand(ctx, vm.Name, login, what)
 }
 
 // sensitiveKey matches config keys whose values should not be shown, even

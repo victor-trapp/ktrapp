@@ -37,6 +37,8 @@ func (a *App) helpSections() []helpSection {
 			{key: "ctrl+d", label: "delete", danger: true}, {key: "ctrl+k", label: "kill a pod, no grace period", danger: true},
 		}},
 		{"Virtual machines", []hint{
+			{key: "s", label: "shell, over ssh", danger: true}, {key: "l", label: "journal, ctrl+c is back"},
+			{key: "t", label: "htop, or top", danger: true},
 			{key: "U", label: "start"}, {key: "D", label: "shut down", danger: true}, {key: "R", label: "reboot", danger: true},
 		}},
 		{"Logs and text", []hint{

@@ -77,7 +77,7 @@ func newFlags() *flags {
 		insecure:     fs.Bool("proxmox-insecure", false, "skip Proxmox TLS verification for this run (shown in the header)"),
 		noProxmox:    fs.Bool("no-proxmox", false, "skip Proxmox even if configured"),
 		alertmanager: fs.String("alertmanager", "", "Alertmanager URL to read alerts from, e.g. http://127.0.0.1:9093"),
-		readOnly:     fs.Bool("readonly", false, "disable every action that changes something: delete, scale, restart, shell, edit, port-forward, VM power"),
+		readOnly:     fs.Bool("readonly", false, "disable every action that changes something: delete, scale, restart, shell, top, edit, port-forward, VM power"),
 		protect:      fs.String("protect", "(?i)prod", "regexp of contexts/namespaces where destructive actions need the name typed out; empty disables"),
 		interval:     fs.Duration("interval", 5*time.Second, "refresh interval; 0 refreshes only on ctrl+r"),
 		noAnim:       fs.Bool("no-anim", false, "keep the planets still"),
