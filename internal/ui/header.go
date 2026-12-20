@@ -381,7 +381,8 @@ func (a *App) navItems() []navItem {
 
 // nav is the row of views and the line under it, which is thicker below the
 // current one so it shows without colour too. If the row doesn't fit, the gaps
-// shrink first and then the other views lose their names.
+// shrink first and then the other views get their planet's symbol instead of a
+// name.
 func (a *App) nav() []string {
 	items := a.navItems()
 	active := a.worldName()
@@ -397,12 +398,14 @@ func (a *App) nav() []string {
 			if it.num != "" {
 				num = it.num + " "
 			}
-			s := sMuted.Render(num) + w.style().Render(w.icon)
+			s := sMuted.Render(num)
 			switch {
 			case it.name == active:
-				s = sMuted.Render(num) + w.style().Bold(true).Render(w.icon+" "+truncate(it.label, 26))
+				s += w.style().Bold(true).Render(truncate(it.label, 26))
 			case names:
-				s += " " + sMuted.Render(it.label)
+				s += sMuted.Render(it.label)
+			default:
+				s += w.style().Render(w.icon)
 			}
 			if it.mark != "" {
 				s += " " + it.markStyle.Render(it.mark)
