@@ -35,7 +35,21 @@ Each planet is a view:
 | ♅ Uranus | `:anything` | any other resource, CRDs too |
 
 Moons are problems. Amber needs a look and red is failing. If a planet has no moons,
-everything on it is fine.
+everything on it is fine. The overview shows up to five moons per planet,
+with critical alerts first. The small portraits in the header show just the planet.
+
+### Planet detail
+
+[View the solar system with alert moons and constellations](docs/universe.png)
+
+The planets use solid Unicode blocks and a retro game palette. The overview
+places Cassiopeia, Orion, Crux, Lyra and the Big Dipper in Ursa Major in
+open areas of the sky. These patterns move to fit your window and disappear
+when space is tight. Their positions are decorative.
+
+If your terminal supports Kitty graphics with Unicode placeholders, you can
+switch to a 10 × 20 pixel image per cell with `KTRAPP_GRAPHICS=kitty ktrapp --demo`.
+Set `KTRAPP_GRAPHICS=auto` to use images in Kitty and blocks elsewhere.
 
 ## Install
 

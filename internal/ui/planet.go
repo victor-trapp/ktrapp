@@ -2,18 +2,17 @@ package ui
 
 import (
 	"fmt"
+	"image"
+	"image/color"
 	"math"
-	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Every main view has a planet, drawn from how it really looks so they can be
-// told apart by shape as well as colour.
+// Every main view has a planet sprite with a distinct shape and palette.
 //
-// They are painted on a pixel grid. A terminal cell is about twice as tall as
-// it is wide, so one cell holds two square pixels: a half block with the upper
-// pixel as foreground and the lower one as background.
+// Layout uses square units, two per terminal cell. Each unit contains a
+// grid of smaller dots, so changing resolution doesn't move the labels.
 
 type rgb struct{ r, g, b float64 } // 0..1
 
@@ -26,8 +25,6 @@ func mix(a, b rgb, t float64) rgb {
 	return rgb{a.r + (b.r-a.r)*t, a.g + (b.g-a.g)*t, a.b + (b.b-a.b)*t}
 }
 
-func (c rgb) scale(f float64) rgb { return rgb{min(1, c.r*f), min(1, c.g*f), min(1, c.b*f)} }
-
 // world is the planet of a view and how it looks.
 type world struct {
 	planet string
@@ -37,11 +34,12 @@ type world struct {
 	size   float64 // diameter relative to Jupiter
 	ring   float64 // outer ring radius in planet radii; 0 = no ring
 	star   bool    // shines by itself: no day and night side
+	moon   bool    // alert marker
 	spin   float64 // radians per second
 	// surface gives the colour at a longitude and latitude, in radians.
 	surface func(lon, lat float64) rgb
 
-	portraits map[[2]int]portrait // by width and rows
+	portraits map[[3]int]portrait // by width, rows and dot scale
 }
 
 // portrait is a rendered picture of a planet, good until the planet turns.
@@ -111,14 +109,6 @@ func fbm(lon, lat float64, freq int, seed uint32) float64 {
 	return sum / total
 }
 
-// bands blends between colours by latitude, pole to pole.
-func bands(lat float64, cs ...rgb) rgb {
-	p := (0.5 - lat/math.Pi) * float64(len(cs)-1)
-	i := int(min(max(p, 0), float64(len(cs)-2)))
-	f := p - float64(i)
-	return mix(cs[i], cs[i+1], f*f*(3-2*f))
-}
-
 // spot is how far inside an oval storm a point is: 1 at its centre, 0 outside.
 func spot(lon, lat, clon, clat, rlon, rlat float64) float64 {
 	dx := math.Remainder(lon-clon, 2*math.Pi) / rlon
@@ -127,34 +117,65 @@ func spot(lon, lat, clon, clat, rlon, rlat float64) float64 {
 }
 
 func sunSurface(lon, lat float64) rgb {
-	n := fbm(lon, lat, 14, 3)
-	c := mix(hexRGB(0xff9a1f), hexRGB(0xfff0a0), n*1.5-0.15)
-	if n < 0.3 { // sunspots
-		c = mix(c, hexRGB(0xd9600f), (0.3-n)*6)
+	if fbm(lon, lat, 23, 3) > 0.64 {
+		return hexRGB(0xffed69)
 	}
-	return c
+	return hexRGB(0xffd130)
 }
 
 func mercurySurface(lon, lat float64) rgb {
-	return mix(hexRGB(0x5d554e), hexRGB(0xcfc4b8), fbm(lon, lat, 9, 11)*1.5-0.25)
+	// A dark hollow and a pale lip for each crater.
+	for _, crater := range [...]struct{ lon, lat, r float64 }{
+		{-0.48, 0.23, 0.28}, {0.34, -0.35, 0.35}, {0.57, 0.52, 0.18},
+		{-0.6, -0.43, 0.14}, {-2, 0.25, 0.37}, {2, -0.2, 0.27},
+	} {
+		if s := spot(lon, lat, crater.lon, crater.lat, crater.r, crater.r); s > 0 {
+			if s < 0.3 && lat < crater.lat {
+				return hexRGB(0xfff4ce)
+			}
+			return hexRGB(0x8174af)
+		}
+	}
+	return hexRGB(0xc9c3ea)
 }
 
 func jupiterSurface(lon, lat float64) rgb {
-	// Noise on the latitude makes the edges of the belts uneven.
-	l := lat + (fbm(lon, lat*3, 10, 21)-0.5)*0.16
-	zone, belt := hexRGB(0xead6b0), hexRGB(0xa9622f)
-	c := bands(l, hexRGB(0x8d7c6b), hexRGB(0xb7a084), hexRGB(0xc08a5a), zone, hexRGB(0x98502a),
-		hexRGB(0xf2e4c6), hexRGB(0xecd5a8), belt, zone, hexRGB(0xc48f60), hexRGB(0xa08a72), hexRGB(0x7d6d5f))
-	if s := spot(lon, lat, 0.6, -0.36, 0.5, 0.26); s > 0 {
-		c = mix(hexRGB(0xf6e6cc), hexRGB(0xd1401c), s*3.2) // pale edge, red centre
+	if s := spot(lon, lat, 0.44, -0.32, 0.46, 0.24); s > 0 {
+		if s < 0.21 {
+			return hexRGB(0xffecad)
+		}
+		if s > 0.63 {
+			return hexRGB(0xc82d55)
+		}
+		return hexRGB(0xff5241)
 	}
-	return c
+	l := lat + 0.055*math.Sin(4*lon+lat*5)
+	switch {
+	case l > 0.86, l < -0.95:
+		return hexRGB(0xff8847)
+	case l > 0.56, l < -0.59:
+		return hexRGB(0xffcd76)
+	case l > 0.27, l < -0.28:
+		return hexRGB(0xf46635)
+	case l > 0.15, l < -0.13:
+		return hexRGB(0xffac47)
+	default:
+		return hexRGB(0xffe893)
+	}
 }
 
 func saturnSurface(lon, lat float64) rgb {
-	return bands(lat+(fbm(lon, lat*2, 8, 31)-0.5)*0.06,
-		hexRGB(0xa88f58), hexRGB(0xd2b574), hexRGB(0xf2e0aa), hexRGB(0xd9bd7c), hexRGB(0xf7eac0), hexRGB(0xe2c787),
-		hexRGB(0xc7a763), hexRGB(0xdcc084), hexRGB(0x9d844f))
+	l := lat + 0.03*math.Sin(lon*6)
+	if l > 0.75 || l < -0.58 {
+		return hexRGB(0xff9042)
+	}
+	if l > 0.46 || l < -0.24 {
+		return hexRGB(0xffb537)
+	}
+	if l > 0.28 {
+		return hexRGB(0xffec86)
+	}
+	return hexRGB(0xffce3a)
 }
 
 // earthMap is land at ten degrees a cell, 180°W to 180°E, north to south. The
@@ -194,66 +215,72 @@ func earthSurface(lon, lat float64) rgb {
 	fx, fy := u-x0, v-y0
 	ix, iy := int(x0), int(y0)
 	land := (at(ix, iy)*(1-fx)+at(ix+1, iy)*fx)*(1-fy) + (at(ix, iy+1)*(1-fx)+at(ix+1, iy+1)*fx)*fy
-	land += (fbm(lon, lat, 18, 41) - 0.5) * 0.3 // rough coastline
+	terrain := fbm(lon, lat, 37, 41)
+	land += (terrain - 0.5) * 0.52 // rough coastline
 
-	c := mix(hexRGB(0x0f3f8f), hexRGB(0x2f86d8), 1-math.Abs(lat))
+	c := hexRGB(0x1683ff)
+	if land > 0.20 {
+		c = hexRGB(0x41e9ed)
+	}
 	if land > 0.42 {
-		dry := spot(lon, lat, 0.25, 0.4, 1.1, 0.35) + spot(lon, lat, 2.35, -0.43, 0.5, 0.3)
-		c = mix(hexRGB(0x2f8f3f), hexRGB(0xd2b068), dry*2.4) // Sahara, Arabia, outback
+		c = hexRGB(0x4edd5d)
+		if terrain > 0.48 {
+			c = hexRGB(0xa6ed38)
+		}
 	}
-	if ice := math.Abs(lat) - 1.2 + (fbm(lon, lat, 10, 43)-0.5)*0.2; ice > 0 {
-		c = hexRGB(0xf4f8ff)
-	}
-	if cloud := fbm(lon+0.6, lat*1.6, 9, 47); cloud > 0.6 {
-		c = mix(c, hexRGB(0xffffff), (cloud-0.6)*5)
+	if math.Abs(lat) > 1.21 || fbm(lon+0.6, lat*2.8, 9, 47) > 0.72 {
+		return hexRGB(0xf3ffff)
 	}
 	return c
 }
 
 func marsSurface(lon, lat float64) rgb {
-	c := mix(hexRGB(0xb5482a), hexRGB(0xf08a55), fbm(lon, lat, 7, 53)*1.4-0.2)
-	if dark := fbm(lon, lat*1.3, 5, 59); dark > 0.5 { // dark areas like Syrtis Major
-		c = mix(c, hexRGB(0x5a2417), (dark-0.5)*5)
+	if math.Abs(lat) > 1.18 {
+		return hexRGB(0xffeddb)
 	}
-	if lat > 1.15 || lat < -1.3 {
-		c = hexRGB(0xf5ece6) // polar caps
+	if fbm(lon, lat*1.5, 7, 53) < 0.4 {
+		return hexRGB(0xcf3349)
 	}
-	return c
+	return hexRGB(0xff603f)
 }
 
 func neptuneSurface(lon, lat float64) rgb {
-	c := bands(lat+(fbm(lon, lat, 8, 61)-0.5)*0.15,
-		hexRGB(0x1d3a9c), hexRGB(0x2c57cc), hexRGB(0x4f86f0), hexRGB(0x2f5bd2), hexRGB(0x3f74e6), hexRGB(0x2443ac), hexRGB(0x17307f))
-	if s := spot(lon, lat, 0.3, -0.3, 0.5, 0.25); s > 0 {
-		c = mix(c, hexRGB(0x10246b), s*2)
+	if spot(lon, lat, 0.3, -0.3, 0.5, 0.22) > 0 {
+		return hexRGB(0x4732b2)
 	}
-	if w := fbm(lon, lat*4, 8, 67); w > 0.68 {
-		c = mix(c, hexRGB(0xe6efff), (w-0.68)*6)
+	l := lat + 0.08*math.Sin(lon*3+lat*5)
+	if math.Abs(l-0.36) < 0.08 || math.Abs(l+0.57) < 0.05 {
+		return hexRGB(0x3ee8ff)
 	}
-	return c
+	if l > 0.35 {
+		return hexRGB(0x21a8ff)
+	}
+	return hexRGB(0x426bff)
 }
 
 func uranusSurface(lon, lat float64) rgb {
-	return bands(lat, hexRGB(0xd5fbfa), hexRGB(0xa9ecec), hexRGB(0x86dadd), hexRGB(0x74ccd2), hexRGB(0x63b7c2))
+	if lat > 0.52 {
+		return hexRGB(0x9effee)
+	}
+	return hexRGB(0x2aded6)
 }
 
 // --- painting ---------------------------------------------------------------
 
 type pixels struct {
-	w, h int
-	c    []rgb
-	on   []bool
+	w, rows, scale int
+	stepY          int
+	img            *image.RGBA
+	cells          []artCell
+	upload         string
 }
 
-func newPixels(w, h int) *pixels {
-	w, h = max(0, w), max(0, h)
-	return &pixels{w: w, h: h, c: make([]rgb, w*h), on: make([]bool, w*h)}
-}
-
-func (p *pixels) set(x, y int, c rgb) {
-	if x >= 0 && y >= 0 && x < p.w && y < p.h {
-		p.c[y*p.w+x], p.on[y*p.w+x] = c, true
-	}
+func newPixels(w, rows, scale int) *pixels {
+	stepY := scale
+	if scale == textScale {
+		stepY = 1
+	} // four solid quadrants per terminal cell
+	return &pixels{w: w, rows: rows, scale: scale, stepY: stepY, img: image.NewRGBA(image.Rect(0, 0, w*scale, rows*2*stepY))}
 }
 
 // Light comes from the left, where the Sun is drawn.
@@ -263,41 +290,28 @@ var light = func() [3]float64 {
 	return [3]float64{x / n, y / n, z / n}
 }()
 
-// paint draws a planet of radius r pixels centred on (cx, cy), turned by
-// `turn` radians.
+// Sample each pixel once at its centre. The silhouette and every colour
+// boundary snap to the same grid, with no blending against the sky.
 func (p *pixels) paint(w *world, cx, cy, r, turn float64) {
 	if r <= 0 {
 		return
 	}
-	reach := r
-	if w.ring > 0 {
-		reach = r * w.ring
-	}
-	const sub = 3 // samples per pixel side; smooths edges and small textures
-	for y := int(cy - r - 1); y <= int(cy+r+1); y++ {
-		for x := int(cx - reach - 1); x <= int(cx+reach+1); x++ {
-			if x < 0 || y < 0 || x >= p.w || y >= p.h {
-				continue
-			}
-			var sum rgb
-			hits := 0
-			for i := 0; i < sub*sub; i++ {
-				sx := (float64(x) + (float64(i%sub)+0.5)/sub - cx) / r
-				sy := (cy - float64(y) - (float64(i/sub)+0.5)/sub) / r
-				if c, ok := w.sample(sx, sy, turn); ok {
-					sum.r, sum.g, sum.b = sum.r+c.r, sum.g+c.g, sum.b+c.b
-					hits++
-				}
-			}
-			if hits*2 >= sub*sub {
-				p.set(x, y, sum.scale(1/float64(hits)))
+	sx, sy := float64(p.scale), float64(p.stepY)
+	reach := r * max(1, w.ring)
+	bounds := p.img.Bounds()
+	for y := max(0, int((cy-r)*sy)); y < min(bounds.Max.Y, int(math.Ceil((cy+r)*sy))); y++ {
+		for x := max(0, int((cx-reach)*sx)); x < min(bounds.Max.X, int(math.Ceil((cx+reach)*sx))); x++ {
+			dx := ((float64(x)+0.5)/sx - cx) / r
+			dy := (cy - (float64(y)+0.5)/sy) / r
+			if c, ok := w.sample(dx, dy, turn, r*sy); ok {
+				p.img.SetRGBA(x, y, color.RGBA{uint8(c.r*255 + 0.5), uint8(c.g*255 + 0.5), uint8(c.b*255 + 0.5), 255})
 			}
 		}
 	}
 }
 
 // sample returns the colour at a point in units of the planet's radius.
-func (w *world) sample(x, y, turn float64) (rgb, bool) {
+func (w *world) sample(x, y, turn, radiusPixels float64) (rgb, bool) {
 	if w.ring > 0 {
 		// The near side of the ring passes in front of the planet and the far
 		// side behind it.
@@ -308,17 +322,20 @@ func (w *world) sample(x, y, turn float64) (rgb, bool) {
 		d := math.Hypot(rx, ry/tilt)
 		inFront := ry < 0 || math.Hypot(x, y) > 1
 		if d > 1.28 && d < w.ring && inFront {
-			c := hexRGB(0xe9d7a6)
+			c := hexRGB(0xfff49a)
 			switch f := (d - 1.28) / (w.ring - 1.28); {
 			case f < 0.2:
-				c = hexRGB(0x8f7c55)
-			case f > 0.62 && f < 0.74:
-				c = hexRGB(0x3a3326) // the Cassini division
-			case f > 0.74:
-				c = hexRGB(0xbca777)
+				c = hexRGB(0xea7945)
+				// Draw the Cassini division only when its projected width
+			// is at least a pixel at the narrowest part of the ring.
+			case f > 0.62 && f < 0.74 && radiusPixels*tilt*(w.ring-1.28)*0.12 >= 1:
+				c = hexRGB(0x853d76)
+			case f >= 0.68:
+				c = hexRGB(0xffad37)
 			}
+
 			if rx > 0.5 && ry > 0 {
-				c = c.scale(0.45) // the planet's shadow on the far side
+				c = mix(c, hexRGB(0x722d78), 0.58) // the planet's shadow on the far side
 			}
 			return c, true
 		}
@@ -332,11 +349,43 @@ func (w *world) sample(x, y, turn float64) (rgb, bool) {
 	lon := math.Remainder(math.Atan2(x, z)-turn, 2*math.Pi)
 	c := w.surface(lon, math.Asin(y))
 	if w.star {
-		return mix(hexRGB(0xe2560c), c, 0.15+1.1*z), true // redder at the limb
+		if z < 0.33 {
+			return hexRGB(0xff5233), true
+		}
+		if z < 0.58 {
+			return hexRGB(0xff9426), true
+		}
+		return c, true
 	}
+	// Discrete light levels and a cool reflected edge give the sprites
+	// depth even when the whole planet is only a few characters across.
 	lit := x*light[0] + y*light[1] + z*light[2]
-	// The night side keeps enough light to stand out from a dark terminal.
-	return c.scale(0.3 + 0.78*max(0, lit)), true
+	if w.moon {
+		// Small indicators need a solid severity colour even on the night side.
+		if lit < 0.25 {
+			return mix(c, hexRGB(0x651643), 0.32), true
+		}
+		return c, true
+	}
+	shadow := hexRGB(0x371750)
+	if z < 0.30 {
+		if lit > 0.12 {
+			return mix(c, hexRGB(0xfff6cb), 0.6), true
+		}
+		return mix(c, shadow, 0.78), true
+	}
+	if math.Hypot((x+0.5)*0.8, y-0.5) < 0.14 || math.Hypot(x+0.24, y-0.64) < 0.072 {
+		return hexRGB(0xfffee5), true
+	}
+	switch {
+	case lit < 0.08:
+		c = mix(c, shadow, 0.64)
+	case lit < 0.38:
+		c = mix(c, shadow, 0.36)
+	case lit > 0.86:
+		c = mix(c, hexRGB(0xfff6d1), 0.24)
+	}
+	return c, true
 }
 
 // --- to the terminal --------------------------------------------------------
@@ -349,7 +398,8 @@ var sgrCache = map[uint32]string{}
 func sgr(c rgb, background bool) string {
 	// Five bits a channel: no visible difference, and it bounds the cache.
 	q := func(f float64) uint32 { return uint32(min(1, max(0, f))*31 + 0.5) }
-	key := q(c.r)<<10 | q(c.g)<<5 | q(c.b)
+	profile := lipgloss.ColorProfile()
+	key := uint32(profile)<<16 | q(c.r)<<10 | q(c.g)<<5 | q(c.b)
 	if background {
 		key |= 1 << 15
 	}
@@ -358,67 +408,17 @@ func sgr(c rgb, background bool) string {
 	}
 	up := func(v uint32) uint32 { return v * 255 / 31 }
 	s := ""
-	if col := lipgloss.ColorProfile().Color(fmt.Sprintf("#%02x%02x%02x", up(key>>10&31), up(key>>5&31), up(key&31))); col != nil {
+	if col := profile.Color(fmt.Sprintf("#%02x%02x%02x", up(key>>10&31), up(key>>5&31), up(key&31))); col != nil {
 		s = col.Sequence(background)
 	}
 	sgrCache[key] = s
 	return s
 }
 
-// cell turns two stacked pixels into a glyph and its colour sequence.
-func (p *pixels) cell(x, row int) (glyph, seq string, ok bool) {
-	i, j := 2*row*p.w+x, (2*row+1)*p.w+x
-	top := p.on[i]
-	bottom := 2*row+1 < p.h && p.on[j]
-	switch {
-	case top && bottom:
-		fg, bg := sgr(p.c[i], false), sgr(p.c[j], true)
-		if fg == "" || bg == "" {
-			return "█", fg + bg, true // no colour: a solid silhouette
-		}
-		return "▀", fg + ";" + bg, true
-	case top:
-		return "▀", sgr(p.c[i], false), true
-	case bottom:
-		return "▄", sgr(p.c[j], false), true
-	}
-	return "", "", false
-}
-
-// lines renders the pixels alone, with empty cells as spaces.
-func (p *pixels) lines() []string {
-	out := make([]string, (p.h+1)/2)
-	for row := range out {
-		var b strings.Builder
-		last := ""
-		for x := 0; x < p.w; x++ {
-			g, seq, ok := p.cell(x, row)
-			if !ok {
-				g, seq = " ", ""
-			}
-			if seq != last {
-				if last != "" {
-					b.WriteString("\x1b[0m")
-				}
-				if seq != "" {
-					b.WriteString("\x1b[" + seq + "m")
-				}
-				last = seq
-			}
-			b.WriteString(g)
-		}
-		if last != "" {
-			b.WriteString("\x1b[0m")
-		}
-		out[row] = b.String()
-	}
-	return out
-}
-
 // portrait draws one planet to fit rows lines and at most width columns,
 // and returns how wide it came out.
-func (w *world) portrait(width, rows int, turn float64) ([]string, int) {
-	size := [2]int{width, rows}
+func (w *world) portrait(width, rows, scale int, turn float64) ([]string, int) {
+	size := [3]int{width, rows, scale}
 	if p, ok := w.portraits[size]; ok && p.turn == turn {
 		return p.lines, p.w
 	}
@@ -428,15 +428,19 @@ func (w *world) portrait(width, rows int, turn float64) ([]string, int) {
 		d = float64(width) / reach
 	}
 	pw := int(math.Ceil(d * reach))
-	px := newPixels(pw, rows*2)
-	px.paint(w, float64(pw)/2, float64(rows), d/2-0.2, turn) // a hair under full size, or the poles go flat
-	if len(w.portraits) > 8 {                                // sizes left behind by resizing the terminal
+	radius := d/2 - 0.2
+	px := newPixels(pw, rows, scale)
+	cx, cy := float64(pw)/2, float64(rows)
+	px.paint(w, cx, cy, radius, turn)
+	c := newCanvas(pw, rows)
+	if len(w.portraits) > 8 { // sizes left behind by resizing the terminal
 		w.portraits = nil
 	}
 	if w.portraits == nil {
-		w.portraits = map[[2]int]portrait{}
+		w.portraits = map[[3]int]portrait{}
 	}
-	p := portrait{turn: turn, lines: px.lines(), w: pw}
+	c.pixels(px, portraitID, 5)
+	p := portrait{turn: turn, lines: c.render(), w: pw}
 	w.portraits[size] = p
 	return p.lines, p.w
 }

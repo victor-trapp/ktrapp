@@ -25,7 +25,7 @@ func (a *App) header() []string {
 	}
 
 	w := a.world()
-	art, artW := w.portrait(portraitW, portraitRows, a.clock()*w.spin)
+	art, artW := w.portrait(portraitW, portraitRows, dotScale(portraitW, portraitRows), a.clock()*w.spin)
 	gutter := strings.Repeat(" ", margin+(portraitW-artW)/2)
 
 	textX := margin + portraitW + 3
