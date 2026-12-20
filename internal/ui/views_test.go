@@ -554,6 +554,22 @@ func TestNavLineMarksTheCurrentView(t *testing.T) {
 	}
 }
 
+// The menu has names without symbols. Only a terminal too narrow for the names
+// gets the symbols.
+func TestNavHasNoSymbolsNextToNames(t *testing.T) {
+	r := newRig(t, nil)
+	for _, w := range []int{72, 100, 150} {
+		r.send(tea.WindowSizeMsg{Width: w, Height: 28})
+		row := stripANSI(r.a.nav()[0])
+		for _, root := range roots {
+			name, symbol := strings.Contains(row, root.label), strings.Contains(row, worldOf(root.name).icon)
+			if name == symbol || (w >= 100 && !name) {
+				t.Errorf("%s at %d: name %v, symbol %v in\n%s", root.name, w, name, symbol, row)
+			}
+		}
+	}
+}
+
 // Every screen shows the cluster, the namespace and whether it can change
 // things.
 func TestHeaderAlwaysSaysWhere(t *testing.T) {
