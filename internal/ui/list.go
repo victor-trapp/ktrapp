@@ -450,6 +450,9 @@ func (v *listView) Hints(a *App) []hint {
 	case "vms":
 		add("enter", "open")
 		add("d", "config")
+		danger("s", "shell")
+		add("l", "journal")
+		danger("t", "top")
 		if !a.opt.ReadOnly {
 			add("U", "start")
 		}

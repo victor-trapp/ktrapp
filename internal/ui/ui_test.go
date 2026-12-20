@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -72,6 +73,11 @@ type spyHyper struct {
 func (h spyHyper) Power(ctx context.Context, vm provider.VM, a provider.PowerAction) (string, error) {
 	*h.calls = append(*h.calls, fmt.Sprintf("power %s %v", vm.Name, a))
 	return h.Hypervisor.Power(ctx, vm, a)
+}
+
+func (h spyHyper) Command(ctx context.Context, vm provider.VM, what provider.GuestCommand, addr string) (*exec.Cmd, error) {
+	*h.calls = append(*h.calls, fmt.Sprintf("ssh %s %s %s", vm.Name, what, addr))
+	return h.Hypervisor.Command(ctx, vm, what, addr)
 }
 
 type rig struct {

@@ -583,3 +583,112 @@ func TestHeaderAlwaysSaysWhere(t *testing.T) {
 		}
 	}
 }
+
+// --- virtual machines ---------------------------------------------------------
+
+// Every key on a VM reaches the hypervisor with the right VM, and only after a
+// y where it asks.
+func TestEveryVMKeyDoesWhatItSays(t *testing.T) {
+	r := newRig(t, nil)
+	for _, c := range []struct {
+		vm   string
+		keys []string
+		want string
+	}{
+		{"k8s-cp-01", []string{"s"}, "ssh k8s-cp-01 shell 10.0.0.21"}, // the node's address
+		{"k8s-cp-01", []string{"l"}, "ssh k8s-cp-01 journal 10.0.0.21"},
+		{"k8s-cp-01", []string{"t"}, "ssh k8s-cp-01 top 10.0.0.21"},
+		{"bastion", []string{"s"}, "ssh bastion shell "}, // not a node: Proxmox finds it
+		{"dns", []string{"l"}, "ssh dns journal "},       // a container
+		{"edge-worker-01", []string{"U", "y"}, "power edge-worker-01 start"},
+		{"ci-runner", []string{"D", "y"}, "power ci-runner shutdown"},
+		{"bastion", []string{"R", "y"}, "power bastion reboot"},
+	} {
+		r.calls = nil
+		r.find("3", c.vm).press(c.keys...)
+		r.wantCalls(c.want)
+		if c.keys[0] == "s" || c.keys[0] == "l" || c.keys[0] == "t" {
+			continue
+		}
+		if f := r.a.flash; f.level != flashOK {
+			t.Errorf("%s %v: %+v", c.vm, c.keys, f)
+		}
+	}
+
+	// Power is asked first: anything but y leaves the VM alone.
+	r.calls = nil
+	r.find("3", "bastion").press("R", "enter", "n", "esc")
+	r.wantCalls()
+
+	// The refresh after the power actions shows the new state.
+	r.find("3", "edge-worker-01")
+	if vm := r.table().selected().data.(provider.VM); vm.Status != "running" {
+		t.Errorf("edge-worker-01 is %s after start", vm.Status)
+	}
+	r.find("3", "ci-runner")
+	if vm := r.table().selected().data.(provider.VM); vm.Status != "stopped" {
+		t.Errorf("ci-runner is %s after shutdown", vm.Status)
+	}
+}
+
+func TestVMKeysOpenTheirViews(t *testing.T) {
+	r := newRig(t, nil)
+	r.find("3", "k8s-cp-01").press("enter")
+	r.wantScreen("Pods", "on k8s-cp-01")
+
+	r.find("3", "bastion").press("enter")
+	r.wantScreen("bastion", "configuration", "VMID:")
+
+	r.find("3", "bastion").press("d")
+	r.wantScreen("bastion", "configuration", "ciuser:")
+}
+
+func TestStoppedVMHasNoShell(t *testing.T) {
+	r := newRig(t, nil)
+	for _, k := range []string{"s", "l", "t"} {
+		r.find("3", "edge-worker-01").press(k)
+		if !strings.Contains(r.a.flash.text, "not running") {
+			t.Errorf("%s on a stopped VM: %+v", k, r.a.flash)
+		}
+	}
+	r.wantCalls()
+}
+
+// The journal only reads, so read-only mode keeps it. A shell and top don't.
+func TestReadOnlyKeepsOnlyTheJournal(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.ReadOnly = true })
+	r.find("3", "bastion").press("s", "t")
+	r.wantCalls()
+	r.press("l")
+	r.wantCalls("ssh bastion journal ")
+	r.press("3")
+	for _, label := range []string{"shell", " top"} {
+		if strings.Contains(r.screen(), label) {
+			t.Errorf("read-only mode still offers %q on a VM", label)
+		}
+	}
+}
+
+func TestSSHEndings(t *testing.T) {
+	exit := func(code string) error { return exec.Command("sh", "-c", "exit "+code).Run() }
+	for _, c := range []struct {
+		code, program, stderr, want string
+		level                       flashLevel
+	}{
+		{"255", "", "ssh: connect to host 10.0.0.9 port 22: Connection refused", "shell on x: connect to host", flashErr},
+		{"255", "", "", "exit code 255", flashErr},
+		{"255", "", "Connection to 10.0.0.9 closed.", "closed", flashInfo}, // ctrl+c killed what ran there
+		{"255", "", "Connection to 10.0.0.9 closed by remote host.", "closed by remote host", flashErr},
+		{"255", "", "Host key verification failed.", "Host key verification failed", flashErr},
+		{"127", "journalctl", "", "journalctl is not installed there", flashErr},
+		{"127", "", "", "closed", flashInfo}, // the last command typed in the shell
+		{"1", "", "Connection to 10.0.0.9 closed.", "closed", flashInfo},
+		{"0", "top", "", "closed", flashInfo},
+	} {
+		r := newRig(t, nil)
+		r.send(execDoneMsg{what: "shell on x", err: exit(c.code), stderr: c.stderr, ssh: true, program: c.program})
+		if f := r.a.flash; f.level != c.level || !strings.Contains(f.text, c.want) {
+			t.Errorf("exit %s, %q: %+v", c.code, c.stderr, f)
+		}
+	}
+}

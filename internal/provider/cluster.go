@@ -69,6 +69,10 @@ type Hypervisor interface {
 	Provider
 	Power(ctx context.Context, vm VM, action PowerAction) (task string, err error)
 	Describe(ctx context.Context, vm VM) (string, error)
+	// Command builds an ssh command that runs a shell, the journal or top on
+	// a guest. addr is an address already known for it, such as its
+	// Kubernetes node's, or "".
+	Command(ctx context.Context, vm VM, what GuestCommand, addr string) (*exec.Cmd, error)
 }
 
 // PowerAction is a graceful VM state change.

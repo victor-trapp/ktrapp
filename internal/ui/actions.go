@@ -106,6 +106,12 @@ func (v *listView) handleKey(a *App, key string) (bool, tea.Cmd) {
 			return true, a.push(newVMDescribe(vm))
 		case "d":
 			return true, a.push(newVMDescribe(vm))
+		case "s":
+			return true, a.onGuest(vm, provider.GuestShell)
+		case "l":
+			return true, a.onGuest(vm, provider.GuestJournal)
+		case "t":
+			return true, a.onGuest(vm, provider.GuestTop)
 		case "U":
 			return true, a.confirmPower(vm, provider.PowerStart)
 		case "D":
@@ -338,9 +344,94 @@ func (a *App) runCommand(kind provider.CommandKind, ref provider.Ref, container,
 	})
 }
 
+type guestCommandMsg struct {
+	cmd  *exec.Cmd
+	err  error
+	what provider.GuestCommand
+	vm   string
+}
+
+// onGuest opens a shell, the journal or top on a VM over ssh. Working out the
+// address reads the VM's config, so that happens off the UI goroutine and the
+// terminal is handed over when it's done.
+func (a *App) onGuest(vm provider.VM, what provider.GuestCommand) tea.Cmd {
+	if a.opt.Hyper == nil {
+		return a.flashWarn("proxmox is not configured")
+	}
+	// The journal only reads. In a shell or top anything can be changed or
+	// killed.
+	if what != provider.GuestJournal {
+		if cmd, ok := a.guardWrite(what.String()); !ok {
+			return cmd
+		}
+	}
+	if vm.Status != "running" {
+		return a.flashInfo(vm.Name + " is not running")
+	}
+	addr := ""
+	for _, n := range a.snap.Nodes {
+		if vm.KubeNode != "" && n.Name == vm.KubeNode {
+			addr = n.Internal
+		}
+	}
+	hv := a.opt.Hyper
+	return tea.Batch(a.flashInfo("connecting to "+vm.Name+"…"), func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd, err := hv.Command(ctx, vm, what, addr)
+		return guestCommandMsg{cmd: cmd, err: err, what: what, vm: vm.Name}
+	})
+}
+
+// runGuest hands the terminal to ssh. Its own errors are on stderr and gone
+// when the screen comes back, so the last one is kept.
+func (a *App) runGuest(m guestCommandMsg) tea.Cmd {
+	what := m.what.String() + " on " + m.vm
+	if m.err != nil {
+		return a.flashErr(fmt.Errorf("%s: %w", what, m.err))
+	}
+	tail := &provider.LastLine{}
+	m.cmd.Stderr = io.MultiWriter(os.Stderr, tail)
+	return tea.ExecProcess(m.cmd, func(err error) tea.Msg {
+		return execDoneMsg{what: what, err: err, stderr: tail.String(), ssh: true, program: m.what.Program()}
+	})
+}
+
+// sshDone reports how an ssh session ended. ssh exits with 255 when it can't
+// connect or log in, and otherwise with whatever ran on the VM. For a shell
+// that's the last command typed, so it isn't reported.
+//
+// 255 is also what ssh gives when the program on the VM was killed by a
+// signal, after ctrl+c for example. Then its last words are "Connection to
+// host closed.", which it only says about a session it had.
+func (a *App) sshDone(m execDoneMsg) tea.Cmd {
+	var exit *exec.ExitError
+	if !errors.As(m.err, &exit) {
+		if m.err != nil {
+			return a.flashErr(fmt.Errorf("%s: %w", m.what, m.err))
+		}
+		return a.flashInfo(m.what + " closed")
+	}
+	switch code := exit.ExitCode(); {
+	case code == 255 && strings.HasPrefix(m.stderr, "Connection to ") && strings.HasSuffix(m.stderr, " closed."):
+	case code == 255 && m.stderr != "":
+		return a.flashErr(fmt.Errorf("%s: %s", m.what, strings.TrimPrefix(m.stderr, "ssh: ")))
+	case code == 255:
+		return a.flashErr(fmt.Errorf("%s: ssh failed with exit code 255", m.what))
+	case code == 127 && m.program != "":
+		return a.flashErr(fmt.Errorf("%s: %s is not installed there", m.what, m.program))
+	case code < 0:
+		return a.flashErr(fmt.Errorf("%s: %w", m.what, m.err))
+	}
+	return a.flashInfo(m.what + " closed")
+}
+
 // execDone reports how a shell or an editor ended. A shell exits with the
 // status of the last command typed in it, so that isn't reported.
 func (a *App) execDone(m execDoneMsg) tea.Cmd {
+	if m.ssh {
+		return a.sshDone(m)
+	}
 	var exit *exec.ExitError
 	_, remote, ended := strings.Cut(m.stderr, "command terminated with exit code ")
 	switch {

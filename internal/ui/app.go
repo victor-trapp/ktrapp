@@ -99,8 +99,10 @@ type (
 	execDoneMsg struct {
 		what    string
 		err     error
-		stderr  string // kubectl's last message, if it was captured
+		stderr  string // kubectl's or ssh's last message, if it was captured
 		refresh bool
+		ssh     bool   // it was ssh to a VM
+		program string // what had to be on the VM, "" for a shell
 	}
 	switchedMsg struct {
 		kube provider.Cluster
@@ -316,6 +318,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case execDoneMsg:
 		return a, a.execDone(msg)
+
+	case guestCommandMsg:
+		return a, a.runGuest(msg)
 
 	case forwardPromptMsg:
 		return a, a.openForwardPrompt(msg)

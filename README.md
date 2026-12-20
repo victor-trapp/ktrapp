@@ -16,8 +16,8 @@ Your Proxmox and Kubernetes lab in one terminal screen, drawn as a solar system.
 </div>
 
 I wanted my VMs, nodes, pods and alerts in one place, so I made this. You can check
-what's broken, read logs, get a shell, restart or scale things and reboot a VM
-without leaving the terminal.
+what's broken, read logs, get a shell in a pod or a VM, restart or scale things and
+reboot a VM without leaving the terminal.
 
 You don't need both Proxmox and Kubernetes. If you only have one, it shows that one.
 
@@ -45,6 +45,7 @@ You'll need:
 - [Go](https://go.dev/dl/) 1.21 or newer, it downloads the exact version it needs by itself
 - `git` and `make`
 - `kubectl`, only for shell and edit
+- `ssh`, only for a shell, the journal or top on a VM
 
 ```bash
 git clone https://github.com/victor-trapp/ktrapp.git
@@ -98,7 +99,26 @@ ktrapp@pve!tui=<value>
 This one can read everything and start, shut down or reboot VMs. If you only want to
 look, skip the first command and use `PVEAuditor` as the role in the third.
 
-### 3. Run the setup
+### 3. SSH to the VMs
+
+Skip this if you don't need a shell on them. <kbd>s</kbd>, <kbd>l</kbd> and <kbd>t</kbd> on a
+VM use your own `ssh`, so if `ssh <vm-name>` works, they work.
+
+Your `~/.ssh/config` always wins. For a VM it doesn't know, ktrapp fills in:
+
+- the address: the node's IP if the VM is a Kubernetes node, otherwise the static IP from
+  cloud-init
+- the user: the cloud-init user, or `root` for an LXC container
+
+A VM on DHCP that isn't a node needs an entry in `~/.ssh/config`:
+
+```text
+Host my-vm
+  HostName 10.0.0.30
+  User debian
+```
+
+### 4. Run the setup
 
 ```bash
 ktrapp config init
@@ -114,7 +134,7 @@ It asks for:
 
 Then it tests everything, and only saves if it works.
 
-### 4. Open it
+### 5. Open it
 
 ```bash
 ktrapp
@@ -143,6 +163,9 @@ The broken ones are at the top. Some things you'll probably want to do:
 | see why a pod is failing | <kbd>5</kbd>, select it, then <kbd>l</kbd> for logs or <kbd>d</kbd> to describe it |
 | see why it crashed last time | <kbd>p</kbd> on the pod |
 | get a shell in a pod | <kbd>s</kbd> on the pod |
+| get a shell on a VM | <kbd>3</kbd>, select it, <kbd>s</kbd> |
+| follow a VM's journal | <kbd>3</kbd>, select it, <kbd>l</kbd>, and <kbd>ctrl+c</kbd> to come back |
+| see what's using a VM's CPU | <kbd>3</kbd>, select it, <kbd>t</kbd> for htop, or top if there's no htop |
 | find something in a list | <kbd>/</kbd> and type part of the name |
 | see only one namespace | `:ns my-namespace`, and `:ns all` to go back |
 | open deployments, services, anything | `:deploy`, `:svc`, or the name of any CRD |
@@ -187,6 +210,9 @@ Press <kbd>?</kbd> in the app to see them all.
 
 | Key | What it does |
 |---|---|
+| <kbd>s</kbd> | shell, over ssh |
+| <kbd>l</kbd> | follow the journal |
+| <kbd>t</kbd> | htop, or top |
 | <kbd>U</kbd> | start |
 | <kbd>D</kbd> | shut down |
 | <kbd>R</kbd> | reboot |
@@ -208,9 +234,9 @@ Press <kbd>?</kbd> in the app to see them all.
 
 ## Safety
 
-This can delete workloads and shut down VMs, so deleting, restarting, scaling and anything
-on a VM asks you first. <kbd>y</kbd> confirms and <kbd>enter</kbd> doesn't, because that one
-is too easy to press by accident. Shell and edit open straight away, so be careful with
+This can delete workloads and shut down VMs, so deleting, restarting, scaling and starting,
+shutting down or rebooting a VM ask you first. <kbd>y</kbd> confirms and <kbd>enter</kbd> doesn't, because that one
+is too easy to press by accident. Shell, top and edit open straight away, so be careful with
 those.
 
 For the risky ones you have to type the name:
@@ -328,6 +354,8 @@ config.
 | the fingerprint doesn't match the pinned one | if you renewed the certificate, run `ktrapp config init` again. If you didn't, find out what's answering on that address first |
 | the colours look wrong over SSH | try `COLORTERM=truecolor ktrapp` |
 | `ktrapp needs at least 72x16` | make the terminal bigger |
+| `Could not resolve hostname` on a VM | it isn't a node and has no static IP in cloud-init. Add it to `~/.ssh/config`, see [SSH to the VMs](#3-ssh-to-the-vms) |
+| `Connection refused` on a VM | sshd isn't running there. Talos has no SSH at all |
 
 ## Code
 

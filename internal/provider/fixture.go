@@ -425,6 +425,20 @@ func (h *FixtureHypervisor) Describe(ctx context.Context, vm VM) (string, error)
 	return renderGuest(vm, cfg, map[string]any{"qmpstatus": vm.Status, "ha": map[string]any{"managed": 0}}), nil
 }
 
+// Command runs a harmless local stand-in that says where ssh would go. Names
+// are passed as arguments and never put into the script text.
+func (h *FixtureHypervisor) Command(ctx context.Context, vm VM, what GuestCommand, addr string) (*exec.Cmd, error) {
+	login := Login{Addr: addr, User: "demo"}
+	if vm.Type == "lxc" {
+		login.User = "root"
+	}
+	if login.Addr == "" {
+		login.Addr = vm.Name
+	}
+	script := `printf '\n  ktrapp demo: this is where the %s on %s would open, over ssh %s@%s.\n\n  press enter to go back ' "$1" "$2" "$3" "$4"; read -r _`
+	return exec.Command("sh", "-c", script, "ktrapp-demo", what.String(), vm.Name, login.User, login.Addr), nil
+}
+
 // --- Cluster ----------------------------------------------------------------
 
 func (c *FixtureCluster) Context() string   { return "homelab (demo)" }
