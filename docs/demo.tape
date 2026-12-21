@@ -1,4 +1,5 @@
-# The recording at the top of the README. Regenerate from the repo root with:
+# The recording at the top of the README, and the confirm screenshot further
+# down. Regenerate both from the repo root with:
 #
 #   vhs docs/demo.tape
 #
@@ -29,26 +30,90 @@ Sleep 500ms
 Enter
 Sleep 3s
 
-# walk round to Saturn and open the nodes
-Right@600ms 5
+# walk out from the Sun past every planet to Neptune, then open the hosts
+Right@700ms 6
+Sleep 1s
+Enter
+Sleep 2.5s
+
+# a VM that is a node: a shell and top over ssh, the pods on it, then shutting
+# it down asks for its name
+Type "3"
 Sleep 1.5s
+Type "/k8s-worker"
+Sleep 300ms
+Enter
+Sleep 800ms
+Type "s"
+Sleep 1.5s
+Type "uptime"
+Enter
+Sleep 1.2s
+Type "free -h"
+Enter
+Sleep 2s
+Type "exit"
+Enter
+Sleep 1s
+Type "t"
+Sleep 4s
+Type "q"
+Sleep 1s
 Enter
 Sleep 2.5s
 Escape
+Sleep 800ms
+Type "D"
+Sleep 500ms
+Type "k8s-wo"
 Sleep 1s
+Screenshot docs/confirm.png
+Sleep 1.5s
+Escape
+Sleep 500ms
+Escape
+Sleep 500ms
+
+# the nodes, with the VM each one runs on
+Type "4"
+Sleep 2s
 
 # pods, broken ones on top, then the logs of the crashlooping one
 Type "5"
-Sleep 2s
+Sleep 1.5s
 Down
-Sleep 1s
+Sleep 800ms
 Type "l"
 Sleep 3s
 Escape
-Sleep 1s
+Sleep 500ms
 
-# alerts, then back to the system view
+# alerts and events
 Type "6"
 Sleep 2.5s
+Type "7"
+Sleep 2.5s
+
+# any other resource: restart a deployment in a protected namespace
+Type ":deploy"
+Sleep 300ms
+Enter
+Sleep 2s
+Type "/web"
+Sleep 300ms
+Enter
+Sleep 800ms
+Type "r"
+Sleep 1.5s
+Type "web"
+Sleep 500ms
+Enter
+Sleep 4.5s
+Ctrl+R
+Sleep 2.5s
+Escape
+Sleep 500ms
+
+# back to the system view
 Type "1"
 Sleep 3s
