@@ -164,7 +164,7 @@ func podRows(s *provider.Snapshot, spec listSpec, oneNS bool) ([]column, []row) 
 		{title: "MEM", right: true, drop: 2}, {title: "%MEM/L", right: true, drop: 5}, {title: "NODE", max: 22, drop: 4},
 		{title: "AGE", right: true},
 	}
-	var rows []row
+	rows := make([]row, 0, len(s.Pods))
 	for _, p := range s.Pods {
 		if spec.ns != "" && p.Namespace != spec.ns {
 			continue
@@ -176,7 +176,7 @@ func podRows(s *provider.Snapshot, spec listSpec, oneNS bool) ([]column, []row) 
 			continue
 		}
 
-		cpu, mem, memPct := styled("n/a", sFaint), styled("n/a", sFaint), styled("—", sFaint)
+		cpu, mem, memPct := cell{text: "n/a", style: &sFaint}, cell{text: "n/a", style: &sFaint}, cell{text: "—", style: &sFaint}
 		if p.HasMetrics {
 			cpu, mem = txt(millicores(p.CPU)), txt(humanBytes(p.Mem))
 			if p.MemLim > 0 {
@@ -189,9 +189,9 @@ func podRows(s *provider.Snapshot, spec listSpec, oneNS bool) ([]column, []row) 
 			// To the minute: one long cell here costs every pod its CPU and MEM.
 			restarts = styled(fmt.Sprintf("%d (%dm)", p.Restarts, int(time.Since(p.LastTerminatedAt).Minutes())), sWarn)
 		}
-		ready := styled(p.Ready(), sText)
+		ready := cell{text: p.Ready(), style: &sText}
 		if p.ReadyN < p.TotalN && p.Phase != "Succeeded" {
-			ready = styled(p.Ready(), sWarn)
+			ready = cell{text: p.Ready(), style: &sWarn}
 		}
 		node := p.Node
 		if node == "" {
@@ -200,9 +200,9 @@ func podRows(s *provider.Snapshot, spec listSpec, oneNS bool) ([]column, []row) 
 		rows = append(rows, row{
 			key: p.Namespace + "/" + p.Name, health: p.Health, data: p,
 			cells: []cell{
-				styled(p.Namespace, sMuted), styled(p.Name, sBold), ready,
+				{text: p.Namespace, style: &sMuted}, {text: p.Name, style: &sBold}, ready,
 				styled(p.Status, healthStyle(p.Health)), restarts, cpu, mem, memPct,
-				styled(node, sMuted), txt(ago(p.Created)),
+				{text: node, style: &sMuted}, txt(ago(p.Created)),
 			},
 		})
 	}

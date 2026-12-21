@@ -252,7 +252,7 @@ func (a *App) tick() tea.Cmd {
 }
 
 func (a *App) frameTick() tea.Cmd {
-	return after(200*time.Millisecond, func(time.Time) tea.Msg { return frameMsg{} })
+	return after(time.Second, func(time.Time) tea.Msg { return frameMsg{} })
 }
 
 // --- update -----------------------------------------------------------------
@@ -291,7 +291,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case frameMsg:
 		if !a.paused {
-			a.frame++
+			a.frame += 5
 		}
 		return a, a.frameTick()
 
