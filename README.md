@@ -11,7 +11,7 @@ Your Proxmox and Kubernetes lab in one terminal screen, drawn as a solar system.
 
 [Install](#install) · [Set it up](#set-it-up) · [How to use it](#how-to-use-it) · [Keys](#keys) · [Safety](#safety) · [Settings](#settings) · [Problems](#if-something-isnt-working)
 
-<img src="docs/demo.gif" alt="ktrapp --demo: the solar system view, then every view in turn: hosts, VMs with a shell and top over ssh, nodes, pods with the logs of a crashlooping one, alerts, events, and a deployment restart" width="900">
+<img src="docs/demo.gif" alt="ktrapp demo showing the solar system, hosts, VMs, nodes, pod logs, alerts, events and a deployment restart" width="900">
 
 </div>
 
@@ -46,47 +46,27 @@ The pods panel says whether a failing pod is still restarting, and describing a 
 or pod starts with the same history. It's only kept in memory, so it starts again each
 time you open ktrapp.
 
-### Live updates and read-only access
+### Your VMs over SSH
 
-For a shared cluster, start with a dedicated read-only account. A RoleBinding
-to the [pod reader](docs/pod-reader.yaml) in one namespace grants only
-`list` and `watch` on pods. Set the same namespace in the UI.
+Press <kbd>3</kbd>, select a VM or an LXC container, and you can get into it from there:
 
-```sh
-: "${READONLY_KUBECONFIG:?Set the path to a read-only kubeconfig}"
-: "${NAMESPACE:?Choose a namespace}"
-empty=$(mktemp) || exit 1
-KTRAPP_CONFIG="$empty" ktrapp --kubeconfig "$READONLY_KUBECONFIG" --no-proxmox \
-  --readonly --namespace "$NAMESPACE" --view pods --interval 5s
-rm -f "$empty"
-```
+| Key | What you get |
+|---|---|
+| <kbd>s</kbd> | a shell |
+| <kbd>j</kbd> | its journal, the last 200 lines and then live, same as `journalctl -n 200 -f` |
+| <kbd>t</kbd> | `htop`, or `top` if there's no htop |
 
-* With Kubernetes alone, Pods uses a scoped LIST followed by a watch.
-  The alert tile covers pods. Open Alerts or System for cluster-wide checks
-  within your account’s scope. With Proxmox enabled, node links also need
-  the full dashboard feed.
-* The full feed watches pods, nodes, events, deployments, stateful sets and
-  daemon sets. Grant `list` and `watch` only for the resources you intend
-  to monitor. A **STALE** badge means at least one stream is unavailable.
-  A disconnected watch backs off and resumes from its last version. If RBAC
-  denies watching, use **Ctrl+R** to request a fresh snapshot.
-* The interval controls how often the terminal samples the streams.
-  Each active feed queries pod metrics at most twice per minute. The full
-  feed also queries node metrics at that rate. Cached metrics do not count
-  as new history readings.
-  The footer shows the last sample time. An absent or forbidden API
-  stays off for that feed until refresh or a view or scope change.
-  The full feed samples in-cluster Alertmanager at most once a minute.
-* A generic table reloads after a change notification. Container details
-  refresh when the pod version changes. Describe, Secret tables and tables
-  without a usable watch show a snapshot. Press **Ctrl+R** to reload.
-  `--interval 0` disables background refresh and Kubernetes watches.
-  A manual refresh still makes API calls. Repeated refresh keys while a
-  request is running are coalesced.
+Leave with `exit`, <kbd>ctrl+c</kbd> or <kbd>q</kbd> and you're back in ktrapp where you were.
 
-`--readonly` disables write actions in the UI. Use RBAC to limit what can
-be read, including Secrets, logs and `services/proxy`. The pod reader leaves
-these out. An operator who can read a Secret can still reveal its values.
+It runs your own `ssh`, so your keys, jump hosts and `~/.ssh/config` work as usual. If the
+config doesn't know the VM, ktrapp gets the address and user from Kubernetes or cloud-init,
+see [SSH to the VMs](#3-ssh-to-the-vms).
+
+You can also start, shut down and reboot VMs from the same list. If the VM is a Kubernetes node,
+it's drained before it goes down, and <kbd>enter</kbd> shows the pods running on it. For any VM,
+<kbd>d</kbd> shows its Proxmox config.
+
+With `--readonly` you can still follow the journal, but the shell, top and power keys are off.
 
 ### Planet detail
 
