@@ -129,7 +129,7 @@ func (r *rig) run(cmd tea.Cmd) {
 func key(s string) tea.KeyMsg {
 	named := map[string]tea.KeyType{
 		"enter": tea.KeyEnter, "esc": tea.KeyEsc, "down": tea.KeyDown, "ctrl+d": tea.KeyCtrlD,
-		"ctrl+k": tea.KeyCtrlK, "ctrl+u": tea.KeyCtrlU, "tab": tea.KeyTab,
+		"ctrl+k": tea.KeyCtrlK, "ctrl+u": tea.KeyCtrlU, "tab": tea.KeyTab, "left": tea.KeyLeft, "right": tea.KeyRight,
 	}
 	if k, ok := named[s]; ok {
 		return tea.KeyMsg{Type: k}
