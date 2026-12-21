@@ -76,6 +76,9 @@ func (a *App) View() string {
 	if a.dialog != nil {
 		lines = overlay(lines, a.dialog.render(a.width, a.height), a.width)
 	}
+	if !a.cellKnown && dotScale(1, 1) == imageScale {
+		lines[0] = askCell + lines[0]
+	}
 	return strings.Join(lines, "\n")
 }
 

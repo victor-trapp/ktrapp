@@ -11,8 +11,9 @@ import (
 
 // Every main view has a planet sprite with a distinct shape and palette.
 //
-// Layout uses square units, two per terminal cell. Each unit contains a
-// grid of smaller dots, so changing resolution doesn't move the labels.
+// Layout uses square units, one per column and usually two per row. Each unit
+// contains a grid of smaller dots, so changing resolution doesn't move the
+// labels.
 
 type rgb struct{ r, g, b float64 } // 0..1
 
@@ -39,7 +40,12 @@ type world struct {
 	// surface gives the colour at a longitude and latitude, in radians.
 	surface func(lon, lat float64) rgb
 
-	portraits map[[3]int]portrait // by width, rows and dot scale
+	portraits map[portraitSize]portrait
+}
+
+type portraitSize struct {
+	width, rows, scale int
+	aspect             float64
 }
 
 // portrait is a rendered picture of a planet, good until the planet turns.
@@ -269,18 +275,22 @@ func uranusSurface(lon, lat float64) rgb {
 
 type pixels struct {
 	w, rows, scale int
+	aspect         float64 // of a cell, height over width
 	stepY          int
 	img            *image.RGBA
 	cells          []artCell
 	upload         string
 }
 
-func newPixels(w, rows, scale int) *pixels {
+// The terminal scales an image to fit its cells without stretching it. Unless
+// both have the same proportions, it lands on other cells than it was drawn for.
+func newPixels(w, rows, scale int, aspect float64) *pixels {
 	stepY := scale
 	if scale == textScale {
 		stepY = 1
 	} // four solid quadrants per terminal cell
-	return &pixels{w: w, rows: rows, scale: scale, stepY: stepY, img: image.NewRGBA(image.Rect(0, 0, w*scale, rows*2*stepY))}
+	h := int(math.Round(float64(rows*stepY) * aspect))
+	return &pixels{w: w, rows: rows, scale: scale, aspect: aspect, stepY: stepY, img: image.NewRGBA(image.Rect(0, 0, w*scale, h))}
 }
 
 // Light comes from the left, where the Sun is drawn.
@@ -417,27 +427,27 @@ func sgr(c rgb, background bool) string {
 
 // portrait draws one planet to fit rows lines and at most width columns,
 // and returns how wide it came out.
-func (w *world) portrait(width, rows, scale int, turn float64) ([]string, int) {
-	size := [3]int{width, rows, scale}
+func (w *world) portrait(width, rows, scale int, aspect, turn float64) ([]string, int) {
+	size := portraitSize{width, rows, scale, aspect}
 	if p, ok := w.portraits[size]; ok && p.turn == turn {
 		return p.lines, p.w
 	}
-	d := float64(rows * 2)
+	d := float64(rows) * aspect
 	reach := max(1, w.ring)
 	if d*reach > float64(width) {
 		d = float64(width) / reach
 	}
 	pw := int(math.Ceil(d * reach))
 	radius := d/2 - 0.2
-	px := newPixels(pw, rows, scale)
-	cx, cy := float64(pw)/2, float64(rows)
+	px := newPixels(pw, rows, scale, aspect)
+	cx, cy := float64(pw)/2, float64(rows)*aspect/2
 	px.paint(w, cx, cy, radius, turn)
 	c := newCanvas(pw, rows)
 	if len(w.portraits) > 8 { // sizes left behind by resizing the terminal
 		w.portraits = nil
 	}
 	if w.portraits == nil {
-		w.portraits = map[[3]int]portrait{}
+		w.portraits = map[portraitSize]portrait{}
 	}
 	c.pixels(px, portraitID, 5)
 	p := portrait{turn: turn, lines: c.render(), w: pw}

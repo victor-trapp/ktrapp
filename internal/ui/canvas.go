@@ -11,6 +11,7 @@ import (
 // overwrites a higher one, so drawing order does not matter.
 type canvas struct {
 	w, h   int
+	aspect float64 // of a cell, height over width; square units per row
 	cells  [][]canvasCell
 	upload string
 }
@@ -24,7 +25,7 @@ type canvasCell struct {
 }
 
 func newCanvas(w, h int) *canvas {
-	c := &canvas{w: w, h: h, cells: make([][]canvasCell, h)}
+	c := &canvas{w: w, h: h, aspect: blockAspect, cells: make([][]canvasCell, h)}
 	for y := range c.cells {
 		c.cells[y] = make([]canvasCell, w)
 	}

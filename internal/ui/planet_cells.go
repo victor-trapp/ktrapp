@@ -2,9 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"reflect"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi/kitty"
 )
 
@@ -32,6 +35,38 @@ func dotScale(w, rows int) int {
 		}
 	}
 	return textScale
+}
+
+// askCell makes the terminal report the pixel size of a cell. The answer comes
+// back as input. The kernel's window size has pixels too, but multiplexers
+// that relay images tend to leave them at zero.
+const askCell = "\x1b[16t"
+
+// blockAspect is the height of a cell over its width when it is drawn with
+// quadrants, and the guess until the terminal answers askCell.
+const blockAspect = 2.0
+
+// cellReply reads the answer to askCell. Bubble Tea hands over sequences it
+// doesn't know as a []byte type of its own, which only reflection can open.
+func cellReply(msg tea.Msg) (aspect float64, ok bool) {
+	v := reflect.ValueOf(msg)
+	if v.Kind() != reflect.Slice || v.Type().Elem().Kind() != reflect.Uint8 {
+		return 0, false
+	}
+	var h, w int
+	if _, err := fmt.Sscanf(string(v.Bytes()), "\x1b[6;%d;%dt", &h, &w); err != nil || w <= 0 {
+		return 0, false
+	}
+	aspect = float64(h) / float64(w)
+	return aspect, aspect >= 1 && aspect <= 4 // anything else is not a font
+}
+
+// dots is the resolution of a picture and the shape of the cells under it.
+func (a *App) dots(w, rows int) (scale int, aspect float64) {
+	if dotScale(w, rows) == imageScale {
+		return imageScale, a.cellAspect
+	}
+	return textScale, blockAspect
 }
 
 type artCell struct {
@@ -74,10 +109,13 @@ func (p *pixels) encode(id int) {
 	}
 }
 
-// Leave completely transparent cells free for stars and orbits.
+// Leave completely transparent cells free for stars and orbits. A row of cells
+// is rarely a whole number of pixels, so look at the ones it shares as well.
 func (p *pixels) occupied(x, y int) bool {
-	for j := 0; j < 2*p.scale; j++ {
-		i := p.img.PixOffset(x*p.scale, 2*y*p.scale+j)
+	row := p.aspect * float64(p.stepY)
+	last := min(p.img.Bounds().Dy(), int(math.Ceil(float64(y+1)*row)))
+	for j := int(float64(y) * row); j < last; j++ {
+		i := p.img.PixOffset(x*p.scale, j)
 		for k := i + 3; k < i+4*p.scale; k += 4 {
 			if p.img.Pix[k] != 0 {
 				return true

@@ -52,7 +52,7 @@ func drawConstellations(c *canvas, sun placed, planets []placed) {
 			rx += 2
 		}
 		reserved = append(reserved,
-			image.Rect(x-rx, int(p.y-p.r)/2-1, x+rx+1, y+1),
+			image.Rect(x-rx, int((p.y-p.r)/c.aspect)-1, x+rx+1, y+1),
 			image.Rect(x-8, y, x+9, y+2))
 	}
 	limit := min(len(charts), 1+c.w*c.h/970)
@@ -83,8 +83,8 @@ func drawConstellations(c *canvas, sun placed, planets []placed) {
 				}
 				// Test the nearest point of the rectangle against the Sun.
 				sx := float64(x) - sun.x
-				sy := max(0, 2*float64(y)-sun.y, sun.y-2*float64(y+h))
-				if math.Hypot(sx, sy) < sun.r+2 || (x < 11 && y+h >= int(sun.y+sun.r)/2) {
+				sy := max(0, c.aspect*float64(y)-sun.y, sun.y-c.aspect*float64(y+h))
+				if math.Hypot(sx, sy) < sun.r+2 || (x < 11 && y+h >= int((sun.y+sun.r)/c.aspect)) {
 					continue
 				}
 				box := image.Rect(x, y, x+w, y+h)
