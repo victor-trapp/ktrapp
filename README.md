@@ -9,7 +9,7 @@ Your Proxmox and Kubernetes lab in one terminal screen, drawn as a solar system.
 ![Proxmox VE](https://img.shields.io/badge/Proxmox_VE-E57000?style=flat-square&logo=proxmox&logoColor=white)
 ![Linux and macOS](https://img.shields.io/badge/Linux_%7C_macOS-444444?style=flat-square)
 
-[Install](#install) · [Set it up](#set-it-up) · [How to use it](#how-to-use-it) · [Keys](#keys) · [Safety](#safety) · [Settings](#settings) · [Problems](#if-something-isnt-working)
+[Install](#install) · [Set it up](#set-it-up) · [How to use it](#how-to-use-it) · [Keys](#keys) · [Safety](#safety) · [Performance](#performance) · [Settings](#settings) · [Problems](#if-something-isnt-working)
 
 <img src="docs/demo.gif" alt="ktrapp demo showing the solar system, hosts, VMs, nodes, pod logs, alerts, events and a deployment restart" width="900">
 
@@ -329,6 +329,66 @@ port-forwards only listen on your own machine.
 > `--readonly` protects you from mistakes, but it isn't a permission boundary. If you need
 > a real one, use RBAC in Kubernetes and the `PVEAuditor` role in Proxmox. The token file
 > isn't encrypted either, same as your kubeconfig.
+
+## Performance
+
+You can leave ktrapp open on a busy cluster. It lists your pods, nodes, events and workloads
+once, and then the API server only sends it what changes. It doesn't ask for everything again
+on every refresh.
+
+This is 10 minutes with 1,000 pods, where one pod changes every second:
+
+| | API requests | Times it lists every pod | Pods sent |
+|---|---:|---:|---:|
+| **ktrapp, pods view**, Kubernetes only | **24** | **1** | **1,600** |
+| **ktrapp, everything** | **65** | **1** | **1,600** |
+| `watch -n 5 kubectl get pods -A` | 240 | 120 | 120,000 |
+| ktrapp before it used watches | 967 | 120 | 120,000 |
+
+A faster `--interval` doesn't change that. At `2s` it's still 65 requests, because it only
+redraws from what it already has. Listing everything every 2 seconds would take 2,407.
+
+**If the API server is overloaded**, ktrapp backs off. After a 429 or a 5xx it waits at least
+10 seconds before asking for the same thing again, then 20, 40 and so on up to 5 minutes, or
+longer if the server says so. With every answer a 429 for 10 minutes, it sent fewer than 50
+requests. The version before watches sent 12,342.
+
+**On your machine**, with the same 1,000 pods, it used 2 to 4% of one CPU core and about 40 MB of
+memory after a minute. Memory grows for the first half hour while the graphs fill up. With 5,000
+pods it was at 179 MB at most after 35 minutes.
+
+What it still asks for:
+
+- CPU and memory, every 30 seconds. That's 40 of the 65 requests, because metrics-server has
+  no watch.
+- Alertmanager, once a minute if you have one. The test above doesn't.
+- The full list again when you press <kbd>ctrl+r</kbd> or change namespace or cluster. With
+  Kubernetes only, also when you go in or out of the pods view.
+- Other resources, like `:svc`, when something in that list changes, once per refresh at most.
+- Proxmox, one request per refresh for all the hosts and VMs together.
+
+<details>
+<summary><b>How it was measured</b></summary>
+
+The ktrapp numbers come from a test that runs the real Kubernetes client against a fake API
+server, so you can run it yourself without a cluster:
+
+```bash
+go test ./internal/provider -run TestLoadOnTheAPIServer -v
+```
+
+It fails if ktrapp ever goes back to listing everything on each refresh. It leaves out the few
+requests ktrapp makes when it opens to find out which resources the cluster has. The numbers
+for the version before watches are commit `eb6ff62` against the same fake API server.
+`kubectl` takes 2 requests to list 1,000 pods, counted with v1.35, and `watch -n 5` runs it
+120 times in 10 minutes.
+
+CPU and the 40 MB are from the real program over a minute, on a VM with 4 cores. The 5,000 pod
+run is in [#12](https://github.com/victor-trapp/ktrapp/pull/12).
+
+To check it on your own cluster, look for the user agent `ktrapp` in the API server's audit log.
+
+</details>
 
 ## Alerts
 
