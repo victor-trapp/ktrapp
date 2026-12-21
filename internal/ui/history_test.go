@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -124,11 +125,61 @@ func TestAnotherClusterStartsWithoutHistory(t *testing.T) {
 	r.send(switchedMsg{kube: other(&there)})
 	// The other cluster has answered once, so its figures have one sample.
 	for key, s := range r.a.hist.series {
-		if (strings.HasPrefix(key, "pod/") || strings.HasPrefix(key, "node/")) && len(s.at) != 1 {
-			t.Fatalf("%s kept %d samples from before the switch", key, len(s.at))
+		if (strings.HasPrefix(key, "pod/") || strings.HasPrefix(key, "node/")) && s.count != 1 {
+			t.Fatalf("%s kept %d samples from before the switch", key, s.count)
 		}
 	}
 	if r.a.hist.count(hostKey("pve1", "cpu")) < 3 {
 		t.Error("the hosts' history went with the cluster")
+	}
+}
+
+func TestHistoryWrapPreservesChronologyAndStopsAllocating(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	var h history
+	for i := range maxSamples * 3 {
+		h.add("k", now.Add(time.Duration(i)*time.Second), float64(i))
+	}
+	last := now.Add(time.Duration(maxSamples*3-1) * time.Second)
+	if h.count("k") != maxSamples || h.kept("k", last) != time.Duration(maxSamples-1)*time.Second {
+		t.Fatal("bad retention at rollover")
+	}
+	if v, at := h.peak("k"); v != float64(maxSamples*3-1) || !at.Equal(last) || v != h.latest("k") {
+		t.Fatal(v, at)
+	}
+	if n, at := h.rise("k"); n != float64(maxSamples-1) || !at.Equal(last) {
+		t.Fatal(n, at)
+	}
+	h.trim(last.Add(-5 * time.Second))
+	if h.count("k") != 6 {
+		t.Fatalf("lost cutoff sample: %d left", h.count("k"))
+	}
+	if n := testing.AllocsPerRun(1000, func() { h.add("k", last, 1) }); n != 0 {
+		t.Fatalf("steady-state ring allocated %v times", n)
+	}
+	h.trim(last.Add(time.Second))
+	if h.count("k") != 0 {
+		t.Fatal("expired samples retained")
+	}
+}
+
+func TestHistoryReusesCapacityAfterExpiry(t *testing.T) {
+	var h history
+	now := time.Now()
+	for i := range maxSeries {
+		h.add(strconv.Itoa(i), now, 1)
+	}
+	h.add("overflow", now, 1)
+	if len(h.series) != maxSeries || h.count("overflow") != 0 {
+		t.Fatal("retained more series than the session limit")
+	}
+	h.add("0", now.Add(time.Second), 2)
+	if h.latest("0") != 2 {
+		t.Fatal("existing series stopped updating at the limit")
+	}
+	h.trim(now.Add(time.Second))
+	h.add("new", now.Add(time.Second), 3)
+	if len(h.series) != 2 || h.latest("new") != 3 {
+		t.Fatal("expired series still consume capacity")
 	}
 }

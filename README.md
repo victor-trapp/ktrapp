@@ -39,7 +39,9 @@ everything on it is fine. The overview shows up to five moons per planet,
 with critical alerts first. The small portraits in the header show just the planet.
 
 After a few refreshes the CPU and memory bars next to the planets turn into small graphs
-of the last half hour, newest on the right, so you can see a spike that's already gone.
+covering up to half an hour, newest on the right. Each series keeps up to 361
+readings, so faster refreshes cover less time. At 32,768 series, new ones wait
+until older ones expire.
 The pods panel says whether a failing pod is still restarting, and describing a VM, node
 or pod starts with the same history. It's only kept in memory, so it starts again each
 time you open ktrapp.
