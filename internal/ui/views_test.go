@@ -601,10 +601,10 @@ func TestEveryVMKeyDoesWhatItSays(t *testing.T) {
 		want string
 	}{
 		{"k8s-cp-01", []string{"s"}, "ssh k8s-cp-01 shell 10.0.0.21"}, // the node's address
-		{"k8s-cp-01", []string{"l"}, "ssh k8s-cp-01 journal 10.0.0.21"},
+		{"k8s-cp-01", []string{"j"}, "ssh k8s-cp-01 journal 10.0.0.21"},
 		{"k8s-cp-01", []string{"t"}, "ssh k8s-cp-01 top 10.0.0.21"},
 		{"bastion", []string{"s"}, "ssh bastion shell "}, // not a node: Proxmox finds it
-		{"dns", []string{"l"}, "ssh dns journal "},       // a container
+		{"dns", []string{"j"}, "ssh dns journal "},       // a container
 		{"edge-worker-01", []string{"U", "y"}, "power edge-worker-01 start"},
 		{"ci-runner", []string{"D", "y"}, "power ci-runner shutdown"},
 		{"bastion", []string{"R", "y"}, "power bastion reboot"},
@@ -612,7 +612,7 @@ func TestEveryVMKeyDoesWhatItSays(t *testing.T) {
 		r.calls = nil
 		r.find("3", c.vm).press(c.keys...)
 		r.wantCalls(c.want)
-		if c.keys[0] == "s" || c.keys[0] == "l" || c.keys[0] == "t" {
+		if c.keys[0] == "s" || c.keys[0] == "j" || c.keys[0] == "t" {
 			continue
 		}
 		if f := r.a.flash; f.level != flashOK {
@@ -636,6 +636,29 @@ func TestEveryVMKeyDoesWhatItSays(t *testing.T) {
 	}
 }
 
+func TestJournalKeyIsScopedToVMs(t *testing.T) {
+	r := newRig(t, nil)
+	r.find("3", "bastion").press("l")
+	r.wantCalls()
+	r.wantScreen("j journal")
+	r.press("esc", "g", "down")
+	if r.table().cursor != 1 {
+		t.Fatal("down should still move to the next VM")
+	}
+
+	r.press("5", "g", "j")
+	if r.table().cursor != 1 {
+		t.Fatal("j should still move to the next pod")
+	}
+	r.a.Update(key("l")) // Don't run the live log stream.
+	logs, ok := r.a.top().(*logView)
+	if !ok {
+		t.Fatal("l should still open pod logs")
+	}
+	logs.Close()
+	r.wantCalls()
+}
+
 func TestVMKeysOpenTheirViews(t *testing.T) {
 	r := newRig(t, nil)
 	r.find("3", "k8s-cp-01").press("enter")
@@ -650,7 +673,7 @@ func TestVMKeysOpenTheirViews(t *testing.T) {
 
 func TestStoppedVMHasNoShell(t *testing.T) {
 	r := newRig(t, nil)
-	for _, k := range []string{"s", "l", "t"} {
+	for _, k := range []string{"s", "j", "t"} {
 		r.find("3", "edge-worker-01").press(k)
 		if !strings.Contains(r.a.flash.text, "not running") {
 			t.Errorf("%s on a stopped VM: %+v", k, r.a.flash)
@@ -664,7 +687,7 @@ func TestReadOnlyKeepsOnlyTheJournal(t *testing.T) {
 	r := newRig(t, func(o *Options) { o.ReadOnly = true })
 	r.find("3", "bastion").press("s", "t")
 	r.wantCalls()
-	r.press("l")
+	r.press("j")
 	r.wantCalls("ssh bastion journal ")
 	r.press("3")
 	for _, label := range []string{"shell", " top"} {
