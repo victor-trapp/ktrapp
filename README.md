@@ -187,6 +187,7 @@ The broken ones are at the top. Some things you'll probably want to do:
 | scale it | `:deploy`, select it, <kbd>s</kbd> |
 | see which pods run on a VM | <kbd>3</kbd>, select it, <kbd>enter</kbd> |
 | reboot a VM | <kbd>3</kbd>, select it, <kbd>R</kbd> |
+| cordon or uncordon a node | <kbd>4</kbd>, select it, <kbd>c</kbd> |
 | switch cluster | `:ctx` |
 
 ## Keys
@@ -228,8 +229,17 @@ Press <kbd>?</kbd> in the app to see them all.
 | <kbd>l</kbd> | follow the journal |
 | <kbd>t</kbd> | htop, or top |
 | <kbd>U</kbd> | start |
-| <kbd>D</kbd> | shut down |
-| <kbd>R</kbd> | reboot |
+| <kbd>D</kbd> | shut down, draining it first if it's a node |
+| <kbd>R</kbd> | reboot, draining it first if it's a node |
+
+</details>
+
+<details>
+<summary><b>Nodes</b></summary>
+
+| Key | What it does |
+|---|---|
+| <kbd>c</kbd> | cordon or uncordon |
 
 </details>
 
@@ -266,6 +276,15 @@ That's for:
 - shutting down or rebooting a VM that is a Kubernetes node
 - deleting something that takes other things with it, like an Argo CD Application or a
   Flux Kustomization
+
+Rebooting or shutting down a VM that's a Kubernetes node drains it first, like
+`kubectl drain --ignore-daemonsets --delete-emptydir-data`. It cordons the node, evicts its
+pods through the eviction API so PodDisruptionBudgets still hold, and only then asks Proxmox.
+A reboot waits for the node to be Ready again and uncordons it. A shut-down node stays
+cordoned, so press <kbd>c</kbd> on it once it's back. A pod with no controller stops the drain
+before anything is evicted, because nothing would bring it back. If the drain fails or takes
+over 5 minutes, the VM isn't touched and the node is uncordoned again. For this your
+kubeconfig user needs to patch nodes and create `pods/eviction`.
 
 It won't delete namespaces, CRDs, volumes or nodes at all, and it can't force stop or
 destroy a VM. Use kubectl or the Proxmox UI for those.

@@ -122,8 +122,11 @@ func (v *listView) handleKey(a *App, key string) (bool, tea.Cmd) {
 
 	case "nodes":
 		n := r.data.(provider.Node)
-		if key == "enter" {
+		switch key {
+		case "enter":
 			return true, a.push(podsOnNode(n.Name))
+		case "c":
+			return true, a.confirmCordon(n)
 		}
 
 	case "pods":
@@ -674,17 +677,36 @@ func (a *App) confirmPower(vm provider.VM, act provider.PowerAction) tea.Cmd {
 			d.note = "The container's init is asked to stop cleanly."
 		}
 	}
-	// Shutting down a VM that is a Kubernetes node takes its pods with it, so
-	// ask for the typed name.
+	// A VM that is a Kubernetes node is drained first, so its pods move
+	// instead of failing. That takes the typed name, and only one at a time.
 	if vm.KubeNode != "" && act != provider.PowerStart {
+		if a.job != nil {
+			return a.flashWarn("one node at a time: " + a.job.status())
+		}
 		on, warn, down := podCounts(a.snap.Pods, vm.KubeNode)
 		pods := plural(on+warn+down, "pod", "pods")
 		if ns := a.scoped(); ns != "" {
 			pods += " from " + ns + ", plus any from other namespaces,"
 		}
-		d.note = fmt.Sprintf("This VM is Kubernetes node %s with %s on it. They will be evicted or fail until it is back.",
-			vm.KubeNode, pods)
-		d.typed, d.why, d.badge = vm.Name, "its pods go down with it", "K8S NODE"
+		d.typed, d.why, d.badge = vm.Name, "it is a Kubernetes node", "K8S NODE"
+		node, ok := a.nodeNamed(vm.KubeNode)
+		switch {
+		case !ok || a.kube == nil:
+			d.note = fmt.Sprintf("This VM is Kubernetes node %s with %s on it. They will be evicted or fail until it is back.",
+				vm.KubeNode, pods)
+		case !strings.HasPrefix(node.Status, "Ready"):
+			d.note = fmt.Sprintf("This VM is Kubernetes node %s, which is %s, so it can't be drained first. Its %s fail until it is back.",
+				vm.KubeNode, node.Status, pods)
+		case act == provider.PowerReboot:
+			d.note = fmt.Sprintf("This VM is Kubernetes node %s with %s on it. ktrapp cordons and drains it, reboots it, "+
+				"waits for the node to be Ready, then uncordons it. DaemonSet pods stay, emptyDir data on the others is lost.",
+				vm.KubeNode, pods)
+			d.onYes = func() tea.Cmd { return a.startNodeJob(vm, node, act) }
+		default:
+			d.note = fmt.Sprintf("This VM is Kubernetes node %s with %s on it. ktrapp cordons and drains it, then shuts it down. "+
+				"It stays cordoned: c on the node uncordons it once it's back.", vm.KubeNode, pods)
+			d.onYes = func() tea.Cmd { return a.startNodeJob(vm, node, act) }
+		}
 	}
 	a.dialog = d
 	return nil

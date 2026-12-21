@@ -16,6 +16,9 @@ func (a *App) status() string {
 	}
 
 	left := sMuted.Render(a.top().Position(a))
+	if a.job != nil {
+		left = sWarn.Render(spinner(a.frame) + " " + a.job.status())
+	}
 	if a.help {
 		left = sMuted.Render("every key, and what it does")
 	}

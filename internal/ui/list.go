@@ -460,6 +460,13 @@ func (v *listView) Hints(a *App) []hint {
 		danger("R", "reboot")
 	case "nodes":
 		add("enter", "pods")
+		if r := v.tbl.selected(); r != nil {
+			if n, ok := r.data.(provider.Node); ok && n.Unschedulable {
+				danger("c", "uncordon")
+			} else {
+				danger("c", "cordon")
+			}
+		}
 		add("d", "describe")
 		add("y", "yaml")
 		danger("e", "edit")

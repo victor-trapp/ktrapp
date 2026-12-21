@@ -151,6 +151,9 @@ type App struct {
 	forwards  []*provider.Forward
 	nextFwdID int
 
+	job     *nodeJob // a node being drained and rebooted, if any
+	nextJob int
+
 	width, height int
 	started       time.Time
 	frame         int
@@ -319,6 +322,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case execDoneMsg:
 		return a, a.execDone(msg)
 
+	case jobMsg:
+		return a, a.advance(msg)
+
+	case jobTickMsg:
+		if a.job != nil && msg.id == a.job.id {
+			return a, a.runJob(msg.step)
+		}
+		return a, nil
+
 	case guestCommandMsg:
 		return a, a.runGuest(msg)
 
@@ -463,6 +475,18 @@ func (a *App) handleKey(k tea.KeyMsg) tea.Cmd {
 }
 
 func (a *App) quit() tea.Cmd {
+	// Walking away in the middle of a reboot can leave a node cordoned, so ask
+	// once. Asking again quits.
+	if a.job != nil && a.dialog == nil {
+		a.dialog = &dialog{
+			title:  "Quit ktrapp?",
+			danger: true,
+			lines:  []string{sWarn.Render(a.job.status())},
+			note:   a.job.leftBehind(),
+			onYes:  func() tea.Cmd { a.job = nil; return a.quit() },
+		}
+		return nil
+	}
 	for _, f := range a.forwards {
 		f.Stop()
 	}

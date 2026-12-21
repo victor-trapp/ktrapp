@@ -40,6 +40,10 @@ func (a *App) helpSections() []helpSection {
 			{key: "s", label: "shell, over ssh", danger: true}, {key: "l", label: "journal, ctrl+c is back"},
 			{key: "t", label: "htop, or top", danger: true},
 			{key: "U", label: "start"}, {key: "D", label: "shut down", danger: true}, {key: "R", label: "reboot", danger: true},
+			{key: "D R", label: "on a node: drain it first"},
+		}},
+		{"Nodes", []hint{
+			{key: "enter", label: "the pods on it"}, {key: "c", label: "cordon, or uncordon", danger: true},
 		}},
 		{"Logs and text", []hint{
 			{key: "f", label: "follow the newest line"}, {key: "w", label: "wrap long lines"}, {key: "t", label: "timestamps"},
