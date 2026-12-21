@@ -11,7 +11,7 @@ Your Proxmox and Kubernetes lab in one terminal screen, drawn as a solar system.
 
 [Install](#install) · [Set it up](#set-it-up) · [How to use it](#how-to-use-it) · [Keys](#keys) · [Safety](#safety) · [Settings](#settings) · [Problems](#if-something-isnt-working)
 
-<img src="docs/demo.gif" alt="ktrapp --demo: the solar system view, the nodes, a crashlooping pod and its logs, a shell on a VM, then the alerts" width="900">
+<img src="docs/demo.gif" alt="ktrapp --demo: the solar system view, the nodes, a crashlooping pod and its logs, then the alerts" width="900">
 
 </div>
 
@@ -383,5 +383,5 @@ internal/ui/         the screens, made with Bubble Tea
 
 `make test` runs the tests. You don't need a cluster for them.
 
-The recording at the top and the confirm screenshot come from `docs/demo.tape`. After
-changing the UI, run `vhs docs/demo.tape` to make them again.
+The recording at the top comes from `docs/demo.tape`. After changing the UI, run
+`vhs docs/demo.tape` to make it again.
