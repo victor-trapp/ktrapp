@@ -202,6 +202,9 @@ func (v *textView) Update(a *App, msg tea.Msg) (bool, tea.Cmd) {
 		v.err = msg.err
 		if msg.err == nil {
 			v.lines, v.rowsFor = strings.Split(strings.TrimRight(msg.text, "\n"), "\n"), 0
+			if v.kind != "yaml" {
+				v.lines = append(a.historyLines(v), v.lines...)
+			}
 			v.findMatches()
 			v.current = max(0, min(v.current, len(v.matches)-1))
 			v.clamp()

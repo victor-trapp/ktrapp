@@ -86,6 +86,11 @@ func (a *App) receive(m sourceMsg) {
 		return
 	}
 	s.inflight, s.loaded, s.snap = false, true, m.snap
+	at := m.snap.TakenAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	a.hist.record(m.snap, at)
 	a.assemble()
 }
 

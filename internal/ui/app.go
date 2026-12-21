@@ -151,6 +151,8 @@ type App struct {
 	forwards  []*provider.Forward
 	nextFwdID int
 
+	hist history // the last half hour of figures, for the graphs
+
 	width, height int
 	started       time.Time
 	frame         int
@@ -355,6 +357,7 @@ func (a *App) useCluster(k provider.Cluster, view, note string) tea.Cmd {
 	if a.kube == nil || k.Context() != a.kube.Context() {
 		a.gen++
 		a.resources, a.discovering = nil, false
+		a.hist.forget("node/", "pod/")
 	}
 	a.kube = k
 	a.dialog, a.prompt = nil, nil
