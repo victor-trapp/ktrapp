@@ -30,17 +30,26 @@ type listSpec struct {
 }
 
 type listView struct {
-	id      int
-	spec    listSpec
-	tbl     table
-	loading bool
-	err     error
-	loaded  time.Time
-	more    bool // the server had more rows than it was asked for
-	gen     int  // async list generation, so a slow old answer cannot overwrite a newer one
+	cancel          context.CancelFunc
+	watching, dirty bool
+	podVersion      string
+	id              int
+	spec            listSpec
+	tbl             table
+	loading         bool
+	err             error
+	loaded          time.Time
+	more            bool // the server had more rows than it was asked for
+	gen             int  // async list generation, so a slow old answer cannot overwrite a newer one
+}
+
+type tableChangedMsg struct {
+	gen int
+	err error
 }
 
 type listDataMsg struct {
+	rv   string
 	gen  int
 	cols []column
 	rows []row
@@ -110,6 +119,23 @@ func (v *listView) OnSnapshot(a *App) {
 	v.tbl.setData(cols, rows)
 }
 
+func (v *listView) Close() {
+	if v.cancel != nil {
+		v.cancel()
+		v.cancel = nil
+	}
+	v.watching = false
+}
+
+func (v *listView) currentPodVersion(a *App) string {
+	for _, p := range a.snap.Pods {
+		if p.Namespace == v.spec.pod.Namespace && p.Name == v.spec.pod.Name {
+			return p.ResourceVersion
+		}
+	}
+	return ""
+}
+
 func (v *listView) Refresh(a *App) tea.Cmd {
 	switch v.spec.kind {
 	case "forwards":
@@ -123,19 +149,56 @@ func (v *listView) Refresh(a *App) tea.Cmd {
 		v.err = fmt.Errorf("kubernetes is not configured")
 		return nil
 	}
+	v.Close()
+	v.dirty = false
+	if v.spec.kind == "containers" {
+		v.podVersion = v.currentPodVersion(a)
+	}
 	v.loading = true
 	v.gen++
 	gen, id, kube, spec := v.gen, v.id, a.kube, v.spec
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	v.cancel = cancel
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		cols, rows, more, err := fetchList(ctx, kube, spec)
-		return viewMsg{id: id, msg: listDataMsg{gen: gen, cols: cols, rows: rows, more: more, err: err}}
+		cols, rows, more, rv, err := fetchList(ctx, kube, spec)
+		return viewMsg{id: id, msg: listDataMsg{gen: gen, rv: rv, cols: cols, rows: rows, more: more, err: err}}
+	}
+}
+
+type tableWatcher interface {
+	WaitForTableChange(context.Context, provider.Resource, string, string) error
+}
+
+// A Kubernetes Table contains server-rendered columns that cannot be
+// reconstructed from a metadata watch. Invalidate once, then coalesce all
+// intervening changes into a single reload on the next tick.
+func (v *listView) watchTable(a *App, rv string) tea.Cmd {
+	k, ok := a.kube.(tableWatcher)
+	if !ok || rv == "" || rv == "0" || a.opt.Interval <= 0 || v.spec.kind != "generic" || v.spec.res.Kind == "Secret" {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	v.cancel, v.watching = cancel, true
+	id, gen, spec := v.id, v.gen, v.spec
+	return func() tea.Msg {
+		defer cancel()
+		err := k.WaitForTableChange(ctx, spec.res, spec.ns, rv)
+		return viewMsg{id: id, msg: tableChangedMsg{gen: gen, err: err}}
 	}
 }
 
 func (v *listView) Update(a *App, msg tea.Msg) (bool, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tableChangedMsg:
+		if msg.gen == v.gen {
+			v.watching = false
+			v.dirty = msg.err == nil
+			if msg.err != nil {
+				v.err = fmt.Errorf("watch ended: %w", msg.err)
+			}
+		}
+		return true, nil
 	case listDataMsg:
 		if msg.gen != v.gen {
 			return true, nil
@@ -145,6 +208,7 @@ func (v *listView) Update(a *App, msg tea.Msg) (bool, tea.Cmd) {
 		if msg.err == nil {
 			v.tbl.setData(msg.cols, msg.rows)
 			v.loaded, v.more = time.Now(), msg.more
+			return true, v.watchTable(a, msg.rv)
 		}
 		return true, nil
 	case tea.KeyMsg:
@@ -205,6 +269,9 @@ func (v *listView) summary(a *App) []string {
 		return c.words("ready", "done", "not ready", "failing")
 	case "alerts":
 		if c.total == 0 {
+			if a.snap.Meta.WatchStale {
+				return []string{sWarn.Render("stale data · ctrl+r refresh")}
+			}
 			if !a.loaded() {
 				return []string{sMuted.Render(spinner(a.frame) + " still scanning")}
 			}
@@ -312,12 +379,12 @@ func spinner(frame int) string {
 }
 
 // fetchList loads an API-backed list.
-func fetchList(ctx context.Context, kube provider.Cluster, spec listSpec) (cols []column, rows []row, more bool, err error) {
+func fetchList(ctx context.Context, kube provider.Cluster, spec listSpec) (cols []column, rows []row, more bool, rv string, err error) {
 	switch spec.kind {
 	case "contexts":
 		names, current, err := kube.Contexts()
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, false, "", err
 		}
 		cols = []column{{title: "CONTEXT", flex: true}, {title: "CURRENT"}}
 		for _, n := range names {
@@ -327,12 +394,12 @@ func fetchList(ctx context.Context, kube provider.Cluster, spec listSpec) (cols 
 			}
 			rows = append(rows, row{key: n, health: h, data: n, neutral: true, cells: []cell{txt(n), styled(cur, sAccent)}})
 		}
-		return cols, rows, false, nil
+		return cols, rows, false, "", nil
 
 	case "containers":
 		cs, err := kube.Containers(ctx, spec.pod)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, false, "", err
 		}
 		cols = []column{
 			{title: "NAME", min: 8, max: 36, keep: true}, {title: "STATE", min: 8, max: 34}, {title: "READY"},
@@ -356,12 +423,12 @@ func fetchList(ctx context.Context, kube provider.Cluster, spec listSpec) (cols 
 				txt(orDash(c.LastTermination)), txt(orDash(strings.Join(ports, ","))), styled(c.Image, sMuted),
 			}})
 		}
-		return cols, rows, false, nil
+		return cols, rows, false, "", nil
 
 	default: // generic
 		t, err := kube.List(ctx, spec.res, spec.ns)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, false, "", err
 		}
 		cols = make([]column, len(t.Columns))
 		for i, c := range t.Columns {
@@ -391,7 +458,7 @@ func fetchList(ctx context.Context, kube provider.Cluster, spec listSpec) (cols 
 			}
 			rows = append(rows, row{key: r.Ref.Namespace + "/" + r.Ref.Name, health: r.Health, data: r, cells: cells, neutral: true})
 		}
-		return cols, rows, t.More, nil
+		return cols, rows, t.More, t.ResourceVersion, nil
 	}
 }
 

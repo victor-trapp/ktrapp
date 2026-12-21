@@ -187,9 +187,10 @@ func WorkloadResource(kind string) Resource {
 
 // Table is a resource listing with kubectl-get columns.
 type Table struct {
-	Columns []string
-	Rows    []Row
-	More    bool // the server had more rows than were asked for
+	ResourceVersion string
+	Columns         []string
+	Rows            []Row
+	More            bool // the server had more rows than were asked for
 }
 
 // Row is one object in a Table.

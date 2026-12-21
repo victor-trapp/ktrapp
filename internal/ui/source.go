@@ -22,7 +22,11 @@ type source struct {
 	inflight bool
 	// seq numbers the fetches and only the newest is used. A slow answer from
 	// before a delete, or from the previous context, is dropped.
-	seq int
+	seq      int
+	cancel   context.CancelFunc // current snapshot only
+	live     provider.Provider
+	stop     context.CancelFunc // subscription lifetime, spans multiple snapshots
+	podsOnly bool
 }
 
 const (
@@ -59,19 +63,75 @@ func (a *App) source(id string) *source {
 	return nil
 }
 
-// fetch refreshes every source that isn't already being fetched. With force it
-// replaces fetches in flight, for when something has just changed.
+// A streaming provider owns the lifetime of its subscriptions independently
+// of the shorter deadline for reading one snapshot.
+type liveProvider interface {
+	Live(context.Context, bool) provider.Provider
+}
+
+func (s *source) close() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+	s.live = nil
+	s.inflight = false
+	s.seq++
+}
+
+func (a *App) podsOnly() bool {
+	// With a hypervisor the node mapping is needed for VM actions.
+	if a.opt.Hyper != nil {
+		return false
+	}
+	switch a.worldName() {
+	case "pods", "generic", "contexts", "forwards":
+		return true
+	}
+	return false
+}
+
+// Switch the subscription when entering or leaving the focused Pods view.
+// Never reuse a feed across namespaces, contexts or an explicit refresh.
+func (a *App) updateFeed() tea.Cmd {
+	s := a.source(srcKube)
+	if s == nil || s.live == nil || s.podsOnly == a.podsOnly() {
+		return nil
+	}
+	s.close()
+	s.loaded = false
+	a.assemble()
+	return a.fetch(false)
+}
+
 func (a *App) fetch(force bool) tea.Cmd {
 	var cmds []tea.Cmd
 	for _, s := range a.sources {
 		if s.inflight && !force {
 			continue
 		}
+		if force {
+			s.close()
+		}
+		p := s.provider
+		if k, ok := p.(liveProvider); ok && a.opt.Interval > 0 {
+			if s.live == nil {
+				lifetime, stop := context.WithCancel(context.Background())
+				s.stop, s.podsOnly = stop, a.podsOnly()
+				s.live = k.Live(lifetime, s.podsOnly)
+			}
+			p = s.live
+		}
 		s.seq++
 		s.inflight = true
-		id, seq, p, timeout := s.id, s.seq, s.provider, a.fetchTimeout()
+		id, seq := s.id, s.seq
+		ctx, cancel := context.WithTimeout(context.Background(), a.fetchTimeout())
+		s.cancel = cancel
 		cmds = append(cmds, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			return sourceMsg{id: id, seq: seq, snap: p.Fetch(ctx)}
 		})
@@ -86,11 +146,14 @@ func (a *App) receive(m sourceMsg) {
 		return
 	}
 	s.inflight, s.loaded, s.snap = false, true, m.snap
+	s.cancel = nil
 	at := m.snap.TakenAt
 	if at.IsZero() {
 		at = time.Now()
 	}
-	a.hist.record(m.snap, at)
+	if !m.snap.Meta.WatchStale {
+		a.hist.record(m.snap, at)
+	}
 	a.assemble()
 }
 
@@ -103,10 +166,9 @@ func (a *App) assemble() {
 	}
 	a.snap = provider.Combine(parts...)
 	a.alerts = alert.Evaluate(a.snap, time.Now())
-	for _, v := range a.stack {
-		if s, ok := v.(snapshotter); ok {
-			s.OnSnapshot(a)
-		}
+	// back() rebuilds a covered view when it becomes visible again.
+	if v, ok := a.top().(snapshotter); ok {
+		v.OnSnapshot(a)
 	}
 }
 
@@ -114,9 +176,9 @@ func (a *App) assemble() {
 // clears its data. Other sources keep theirs.
 func (a *App) useSource(id string, p provider.Provider) {
 	if s := a.source(id); s != nil {
+		s.close()
 		s.provider, s.snap = p, provider.Snapshot{}
-		s.loaded, s.inflight = false, false
-		s.seq++
+		s.loaded = false
 	}
 	a.assemble()
 }

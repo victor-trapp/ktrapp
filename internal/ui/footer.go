@@ -6,6 +6,21 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+// A live feed can update typed resources without reissuing storage-backed
+// describe, generic Table or container requests while the screen is idle.
+func (a *App) onDemand() bool {
+	if _, ok := a.kube.(liveProvider); !ok {
+		return false
+	}
+	switch v := a.top().(type) {
+	case *listView:
+		return (v.spec.kind == "generic" && !v.dirty && !v.watching) || (v.spec.kind == "containers" && v.podVersion == "")
+	case *textView:
+		return v.kind == "describe"
+	}
+	return false
+}
+
 // status is the line above the keys: where you are in the view, or what just
 // happened. An open prompt replaces it.
 func (a *App) status() string {
@@ -42,6 +57,14 @@ func (a *App) status() string {
 		if a.fetching() {
 			right = "◌ " + right
 		}
+	}
+	switch {
+	case a.onDemand():
+		right = "snapshot · ctrl+r refresh"
+	case a.snap.Meta.WatchStale:
+		right = "watch unavailable · ctrl+r refresh"
+	case a.snap.Meta.KubeMetrics && !a.snap.Meta.MetricsAt.IsZero():
+		right = "metrics " + a.snap.Meta.MetricsAt.Format("15:04:05") + " · " + right
 	}
 	return gutter + spread(left, sMuted.Render(right), room)
 }

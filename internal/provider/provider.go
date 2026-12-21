@@ -124,19 +124,20 @@ type Node struct {
 
 // Pod is one workload instance.
 type Pod struct {
-	Namespace string
-	Name      string
-	Health    Health
-	Status    string // what kubectl's STATUS column would say
-	Phase     string
-	ReadyN    int
-	TotalN    int
-	Restarts  int32
-	Node      string
-	IP        string
-	Created   time.Time
-	Owner     string // "ReplicaSet/web-api-7d4c9f8b6"
-	Labels    map[string]string
+	ResourceVersion string
+	Namespace       string
+	Name            string
+	Health          Health
+	Status          string // what kubectl's STATUS column would say
+	Phase           string
+	ReadyN          int
+	TotalN          int
+	Restarts        int32
+	Node            string
+	IP              string
+	Created         time.Time
+	Owner           string // "ReplicaSet/web-api-7d4c9f8b6"
+	Labels          map[string]string
 
 	Containers       []string
 	DefaultContainer string
@@ -244,6 +245,10 @@ type Meta struct {
 	KubeVersion   string
 	Namespace     string // empty means all namespaces
 	KubeMetrics   bool
+	PodsOnly      bool // focused watch, other cluster alerts are not evaluated
+	WatchStale    bool // a watch disconnected or the account has only list access
+	CachedMetrics bool
+	MetricsAt     time.Time
 	ProxmoxName   string
 	PVEVersion    string
 	TLSUnverified bool // Proxmox certificate checking is off
@@ -284,6 +289,8 @@ func (m *Meta) merge(o Meta) {
 	if o.KubeContext != "" {
 		m.KubeContext, m.KubeVersion, m.Namespace = o.KubeContext, o.KubeVersion, o.Namespace
 		m.KubeMetrics = o.KubeMetrics
+		m.PodsOnly, m.WatchStale = o.PodsOnly, o.WatchStale
+		m.CachedMetrics, m.MetricsAt = o.CachedMetrics, o.MetricsAt
 	}
 	if o.ProxmoxName != "" {
 		m.ProxmoxName, m.PVEVersion, m.TLSUnverified = o.ProxmoxName, o.PVEVersion, o.TLSUnverified
