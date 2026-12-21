@@ -1,5 +1,4 @@
-# The recording at the top of the README, and the confirm screenshot further
-# down. Regenerate both from the repo root with:
+# The recording at the top of the README. Regenerate from the repo root with:
 #
 #   vhs docs/demo.tape
 #
@@ -47,28 +46,6 @@ Type "l"
 Sleep 3s
 Escape
 Sleep 1s
-
-# a VM that is a node: a shell over ssh, then shutting it down asks for its name
-Type "3"
-Sleep 2s
-Type "/k8s-worker"
-Sleep 300ms
-Enter
-Sleep 1s
-Type "s"
-Sleep 3s
-Enter
-Sleep 1.5s
-Type "D"
-Sleep 500ms
-Type "k8s-wo"
-Sleep 1s
-Screenshot docs/confirm.png
-Sleep 1.5s
-Escape
-Sleep 1s
-Escape
-Sleep 500ms
 
 # alerts, then back to the system view
 Type "6"
