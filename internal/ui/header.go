@@ -170,6 +170,13 @@ func (a *App) where() []string {
 // Usually there are none.
 func (a *App) badges() []string {
 	var out []string
+	if a.job != nil {
+		verb := "REBOOTING "
+		if a.job.act == provider.PowerShutdown {
+			verb = "SHUTTING DOWN "
+		}
+		out = append(out, sBadgeWarn.Render(verb+strings.ToUpper(a.job.node)))
+	}
 	if n := len(a.forwards); n > 0 {
 		out = append(out, sCyan.Render("⇄ "+plural(n, "forward", "forwards"))+" ")
 	}

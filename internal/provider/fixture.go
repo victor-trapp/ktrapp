@@ -32,6 +32,8 @@ type Fixture struct {
 	events    []Event
 	secrets   map[string]map[string]string // ns/name -> data
 	nextID    int
+	boots     map[string]*fixtureBoot // nodes that are down or booting
+	bootIDs   map[string]int          // how many times each node has booted here
 }
 
 // FixtureCluster and FixtureHypervisor are the two halves of a Fixture. They go
@@ -301,7 +303,7 @@ func (c *FixtureCluster) Fetch(ctx context.Context) Snapshot {
 	t := float64(time.Now().UnixMilli()) / 9000
 	for _, n := range f.nodes {
 		n.CPUUsed = int64(float64(n.CPUUsed) * (1 + 0.18*math.Sin(t+float64(len(n.Name)))))
-		snap.Nodes = append(snap.Nodes, n)
+		snap.Nodes = append(snap.Nodes, f.nodeStatus(n))
 	}
 	for _, p := range f.pods {
 		if c.namespace != "" && p.Namespace != c.namespace {
@@ -413,6 +415,7 @@ func (h *FixtureHypervisor) Power(ctx context.Context, vm VM, action PowerAction
 			return "", fmt.Errorf("unsupported action %q", action)
 		}
 		v.Health = vmHealth(v.Status)
+		f.powered(v.Name, action)
 		return fmt.Sprintf("UPID:%s:demo:qm%s:%d:root@pam!ktrapp:", v.Host, action, v.ID), nil
 	}
 	return "", fmt.Errorf("VM %d not found", vm.ID)
@@ -545,6 +548,7 @@ func (c *FixtureCluster) List(ctx context.Context, res Resource, ns string) (Tab
 	case "nodes":
 		cols("NAME", "STATUS", "ROLES", "AGE", "VERSION")
 		for _, n := range f.nodes {
+			n = f.nodeStatus(n)
 			add("", n.Name, n.Health, nil, n.Name, n.Status, n.Roles, ShortDuration(time.Since(n.Created)), n.Version)
 		}
 	case "pods":

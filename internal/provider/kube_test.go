@@ -236,6 +236,79 @@ func TestUnreadableAlertmanagerKeepsSayingSo(t *testing.T) {
 	}
 }
 
+// --- drain ------------------------------------------------------------------
+
+func podJSON(name, owner, extra string) string {
+	ref := ""
+	if owner != "" {
+		kind, n, _ := strings.Cut(owner, "/")
+		ref = fmt.Sprintf(`,"ownerReferences":[{"apiVersion":"apps/v1","kind":%q,"name":%q,"uid":"u","controller":true}]`, kind, n)
+	}
+	return fmt.Sprintf(`{"metadata":{"name":%q,"namespace":"default"%s%s}}`, name, ref, extra)
+}
+
+func podList(pods ...string) http.HandlerFunc {
+	return status(200, `{"kind":"PodList","apiVersion":"v1","metadata":{},"items":[`+strings.Join(pods, ",")+`]}`)
+}
+
+func evictions(api *fakeAPI) (names []string) {
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	for _, u := range api.seen {
+		u, _, _ = strings.Cut(u, "?")
+		if p, ok := strings.CutSuffix(u, "/eviction"); ok {
+			names = append(names, p[strings.LastIndex(p, "/")+1:])
+		}
+	}
+	return names
+}
+
+func TestDrainEvictsWhatAControllerBringsBack(t *testing.T) {
+	k, api := fakeKube(t)
+	api.set("/api/v1/pods", podList(
+		podJSON("agent-x", "DaemonSet/agent", ""),
+		podJSON("etcd-n1", "", `,"annotations":{"kubernetes.io/config.mirror":"abc"}`),
+		podJSON("web-1", "ReplicaSet/web-5f", ""),
+		podJSON("db-0", "StatefulSet/db", ""),
+		podJSON("web-2", "ReplicaSet/web-5f", `,"deletionTimestamp":"2026-01-01T00:00:00Z"`),
+		podJSON("web-3", "ReplicaSet/web-5f", ""),
+	))
+	api.set("/api/v1/namespaces/default/pods/web-1/eviction", status(201, `{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+	api.set("/api/v1/namespaces/default/pods/db-0/eviction", status(429,
+		`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"TooManyRequests","code":429,"message":"Cannot evict pod as it would violate the pod's disruption budget."}`))
+	api.set("/api/v1/namespaces/default/pods/web-3/eviction", status(404,
+		`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+
+	st, err := k.Drain(context.Background(), "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// web-3 is gone already, web-2 is on its way out.
+	if st.Left != 3 || st.Blocked != "default/db-0" {
+		t.Errorf("drain = %+v, want 3 left, blocked by default/db-0", st)
+	}
+	if got := strings.Join(evictions(api), " "); got != "web-1 db-0 web-3" {
+		t.Errorf("evicted %q, want web-1 db-0 web-3", got)
+	}
+	if !strings.Contains(strings.Join(api.seen, " "), "fieldSelector=spec.nodeName%3Dn1") {
+		t.Errorf("pods were not listed by node: %q", api.seen)
+	}
+}
+
+// Evicting a pod nothing owns deletes it for good, so the drain stops before
+// it evicts anything.
+func TestDrainRefusesABarePod(t *testing.T) {
+	k, api := fakeKube(t)
+	api.set("/api/v1/pods", podList(podJSON("web-1", "ReplicaSet/web-5f", ""), podJSON("debug", "", "")))
+	_, err := k.Drain(context.Background(), "n1")
+	if err == nil || !strings.Contains(err.Error(), "default/debug has no controller") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := evictions(api); len(got) != 0 {
+		t.Errorf("evicted %q", got)
+	}
+}
+
 func TestManages(t *testing.T) {
 	for _, c := range []struct {
 		group, kind string

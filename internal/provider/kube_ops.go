@@ -19,8 +19,11 @@ import (
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/httpstream"
@@ -622,6 +625,76 @@ func (k *Kube) Scale(ctx context.Context, ref Ref, n int32) error {
 	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, n)
 	_, err := k.resourceClient(ref).Patch(ctx, ref.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}, "scale")
 	return err
+}
+
+func (k *Kube) Cordon(ctx context.Context, node string, on bool) error {
+	patch := fmt.Sprintf(`{"spec":{"unschedulable":%t}}`, on)
+	_, err := k.client.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, []byte(patch), metav1.PatchOptions{})
+	return err
+}
+
+// Drain works like kubectl drain --ignore-daemonsets --delete-emptydir-data.
+// Pods go through the eviction API, so PodDisruptionBudgets are kept. A pod
+// without a controller stops the drain before anything is evicted, because
+// nothing would bring it back.
+func (k *Kube) Drain(ctx context.Context, node string) (DrainState, error) {
+	var st DrainState
+	list, err := k.client.CoreV1().Pods("").List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("spec.nodeName", node).String(),
+	})
+	if err != nil {
+		return st, err
+	}
+	var evict []*corev1.Pod
+	for i := range list.Items {
+		p := &list.Items[i]
+		if _, static := p.Annotations[corev1.MirrorPodAnnotationKey]; static {
+			continue
+		}
+		owner := metav1.GetControllerOf(p)
+		switch {
+		case owner != nil && owner.Kind == "DaemonSet":
+			continue
+		case owner == nil:
+			return st, fmt.Errorf("pod %s/%s has no controller, so evicting it would delete it for good: move or delete it first",
+				Clean(p.Namespace), Clean(p.Name))
+		}
+		st.Left++
+		if p.DeletionTimestamp == nil {
+			evict = append(evict, p)
+		}
+	}
+	for _, p := range evict {
+		err := k.client.PolicyV1().Evictions(p.Namespace).Evict(ctx, &policyv1.Eviction{
+			ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace},
+		})
+		switch {
+		case err == nil:
+		case apierrors.IsNotFound(err):
+			st.Left--
+		case apierrors.IsTooManyRequests(err): // a PodDisruptionBudget says not yet
+			if st.Blocked == "" {
+				st.Blocked = Clean(p.Namespace + "/" + p.Name)
+			}
+		default:
+			return st, fmt.Errorf("evict %s/%s: %w", Clean(p.Namespace), Clean(p.Name), err)
+		}
+	}
+	return st, nil
+}
+
+func (k *Kube) NodeBoot(ctx context.Context, node string) (string, bool, error) {
+	n, err := k.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if err != nil {
+		return "", false, err
+	}
+	ready := false
+	for _, c := range n.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			ready = c.Status == corev1.ConditionTrue
+		}
+	}
+	return n.Status.NodeInfo.BootID, ready, nil
 }
 
 // podFor picks the pod to use for a workload or service: running, ready, and

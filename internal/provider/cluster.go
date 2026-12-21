@@ -49,9 +49,26 @@ type Cluster interface {
 	Scale(ctx context.Context, ref Ref, replicas int32) error
 	PortForward(ctx context.Context, ref Ref, local, remote int) (*Forward, error)
 
+	// Cordon stops new pods from going to a node, or with false lets them
+	// again.
+	Cordon(ctx context.Context, node string, on bool) error
+	// Drain asks every pod on a node to leave, once, except DaemonSet and
+	// static pods, which stay. Call it again until nothing is left.
+	Drain(ctx context.Context, node string) (DrainState, error)
+	// NodeBoot says which boot of a node the API server has heard of, and
+	// whether the node is Ready. A reboot changes the boot ID.
+	NodeBoot(ctx context.Context, node string) (bootID string, ready bool, err error)
+
 	// Command builds a kubectl command for things that need a real terminal: a
 	// shell in a container, or $EDITOR on an object.
 	Command(kind CommandKind, ref Ref, container string) (*exec.Cmd, error)
+}
+
+// DrainState is how far a drain has got.
+type DrainState struct {
+	Left int // pods still on the node, the ones on their way out included
+	// Blocked is a pod that a PodDisruptionBudget keeps there for now, or "".
+	Blocked string
 }
 
 // CommandKind selects what Cluster.Command builds.
