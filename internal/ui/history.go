@@ -23,9 +23,46 @@ type history struct {
 	start  time.Time // the first sample, to know how much there is
 }
 
+// A sample stores wall time at nanosecond resolution without retaining a
+// time.Location or monotonic clock per reading. Allocate only as we grow.
+type sample struct {
+	nanos int64
+	value float64
+}
+
+const (
+	maxSamples = int(historySpan/(5*time.Second)) + 1
+	maxSeries  = 32768 // also bound churn from short-lived objects
+)
+
 type series struct {
-	at  []time.Time
-	val []float64
+	buf          []sample
+	first, count int
+}
+
+// at indexes the live readings in chronological order, including after wrap.
+func (s *series) at(i int) sample { return s.buf[(s.first+i)%len(s.buf)] }
+func (x sample) time() time.Time  { return time.Unix(0, x.nanos) }
+
+func (s *series) push(x sample) {
+	if s.count == len(s.buf) {
+		if s.count == maxSamples {
+			s.drop()
+		} else {
+			b := make([]sample, min(maxSamples, max(4, 2*s.count)))
+			for i := range s.count {
+				b[i] = s.at(i)
+			}
+			s.buf, s.first = b, 0
+		}
+	}
+	s.buf[(s.first+s.count)%len(s.buf)] = x
+	s.count++
+}
+
+func (s *series) drop() {
+	s.first = (s.first + 1) % len(s.buf)
+	s.count--
 }
 
 func hostKey(name, what string) string { return "host/" + name + "/" + what }
@@ -46,15 +83,19 @@ func (h *history) add(key string, at time.Time, v float64) {
 	}
 	s := h.series[key]
 	if s == nil {
+		if len(h.series) >= maxSeries {
+			return
+		}
 		s = &series{}
 		h.series[key] = s
 	}
-	s.at, s.val = append(s.at, at), append(s.val, v)
+	s.push(sample{at.UnixNano(), v})
 }
 
 // record adds what one source just reported, and forgets what is older than
 // the span.
 func (h *history) record(s provider.Snapshot, at time.Time) {
+	h.trim(at.Add(-historySpan))
 	for _, x := range s.Hosts {
 		if x.MaxMem > 0 {
 			h.add(hostKey(x.Name, "cpu"), at, x.CPU)
@@ -80,20 +121,16 @@ func (h *history) record(s provider.Snapshot, at time.Time) {
 			h.add(podKey(x.Namespace, x.Name, "mem"), at, float64(x.Mem))
 		}
 	}
-	h.trim(at.Add(-historySpan))
 }
 
 func (h *history) trim(before time.Time) {
+	cutoff := before.UnixNano()
 	for key, s := range h.series {
-		i := 0
-		for i < len(s.at) && s.at[i].Before(before) {
-			i++
+		for s.count > 0 && s.at(0).nanos < cutoff {
+			s.drop()
 		}
-		switch {
-		case i == len(s.at):
+		if s.count == 0 {
 			delete(h.series, key)
-		case i > 0:
-			s.at, s.val = append([]time.Time(nil), s.at[i:]...), append([]float64(nil), s.val[i:]...)
 		}
 	}
 }
@@ -112,7 +149,7 @@ func (h *history) forget(prefixes ...string) {
 
 func (h *history) count(key string) int {
 	if s := h.series[key]; s != nil {
-		return len(s.at)
+		return s.count
 	}
 	return 0
 }
@@ -130,12 +167,14 @@ func (h *history) columns(key string, n int, now time.Time, span time.Duration) 
 		return out
 	}
 	from := now.Add(-span)
-	for i, t := range s.at {
+	for i := range s.count {
+		x := s.at(i)
+		t := x.time()
 		if t.Before(from) {
 			continue
 		}
 		c := min(n-1, int(float64(t.Sub(from))/float64(span)*float64(n)))
-		if v := s.val[i]; math.IsNaN(out[c]) || v > out[c] {
+		if v := x.value; math.IsNaN(out[c]) || v > out[c] {
 			out[c] = v
 		}
 	}
@@ -148,19 +187,19 @@ func (h *history) peak(key string) (float64, time.Time) {
 	if s == nil {
 		return 0, time.Time{}
 	}
-	best := 0
-	for i, v := range s.val {
-		if v > s.val[best] {
-			best = i
+	best := s.at(0)
+	for i := 1; i < s.count; i++ {
+		if x := s.at(i); x.value > best.value {
+			best = x
 		}
 	}
-	return s.val[best], s.at[best]
+	return best.value, best.time()
 }
 
 // latest is the newest sample.
 func (h *history) latest(key string) float64 {
 	if s := h.series[key]; s != nil {
-		return s.val[len(s.val)-1]
+		return s.at(s.count - 1).value
 	}
 	return 0
 }
@@ -172,10 +211,10 @@ func (h *history) rise(key string) (n float64, last time.Time) {
 	if s == nil {
 		return 0, time.Time{}
 	}
-	for i := 1; i < len(s.val); i++ {
-		if d := s.val[i] - s.val[i-1]; d > 0 {
+	for i := 1; i < s.count; i++ {
+		if d := s.at(i).value - s.at(i-1).value; d > 0 {
 			n += d
-			last = s.at[i]
+			last = s.at(i).time()
 		}
 	}
 	return n, last
@@ -184,7 +223,7 @@ func (h *history) rise(key string) (n float64, last time.Time) {
 // kept is how long the history goes back for key.
 func (h *history) kept(key string, now time.Time) time.Duration {
 	if s := h.series[key]; s != nil {
-		return now.Sub(s.at[0])
+		return now.Sub(s.at(0).time())
 	}
 	return 0
 }
