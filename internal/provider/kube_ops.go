@@ -249,6 +249,7 @@ func decodeTable(body []byte, res Resource, namespace string) (Table, error) {
 		row.Selector = objectSelector(res.Kind, obj)
 		t.Rows = append(t.Rows, row)
 	}
+	t.ResourceVersion = mt.ResourceVersion
 	t.More = mt.Continue != ""
 	return t, nil
 }
@@ -272,7 +273,7 @@ func decodePlainList(body []byte, res Resource, namespace string) (Table, error)
 		return Table{}, fmt.Errorf("decode list: %w", err)
 	}
 	withNS := res.Namespaced && namespace == ""
-	t := Table{Columns: []string{"NAME", "AGE"}, More: list.Metadata.Continue != ""}
+	t := Table{Columns: []string{"NAME", "AGE"}, More: list.Metadata.Continue != "", ResourceVersion: list.Metadata.ResourceVersion}
 	if withNS {
 		t.Columns = []string{"NAMESPACE", "NAME", "AGE"}
 	}

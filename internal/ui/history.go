@@ -109,14 +109,14 @@ func (h *history) record(s provider.Snapshot, at time.Time) {
 		}
 	}
 	for _, x := range s.Nodes {
-		if x.HasMetrics {
+		if x.HasMetrics && !s.Meta.CachedMetrics {
 			h.add(nodeKey(x.Name, "cpu"), at, ratio(x.CPUUsed, x.CPUAlloc))
 			h.add(nodeKey(x.Name, "mem"), at, ratio(x.MemUsed, x.MemAlloc))
 		}
 	}
 	for _, x := range s.Pods {
 		h.add(podKey(x.Namespace, x.Name, "restarts"), at, float64(x.Restarts))
-		if x.HasMetrics {
+		if x.HasMetrics && !s.Meta.CachedMetrics {
 			h.add(podKey(x.Namespace, x.Name, "cpu"), at, float64(x.CPU))
 			h.add(podKey(x.Namespace, x.Name, "mem"), at, float64(x.Mem))
 		}

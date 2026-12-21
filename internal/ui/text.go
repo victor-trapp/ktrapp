@@ -15,6 +15,7 @@ import (
 
 // textView shows describe output, YAML, or a VM's configuration.
 type textView struct {
+	cancel  context.CancelFunc
 	id      int
 	kind    string // describe, yaml, vm
 	ref     provider.Ref
@@ -114,12 +115,16 @@ func (v *textView) Refresh(a *App) tea.Cmd {
 }
 
 func (v *textView) load(a *App) tea.Cmd {
+	if v.cancel != nil {
+		v.cancel()
+	}
 	v.loading = true
 	v.gen++
 	gen, id, kind, ref, vm, reveal := v.gen, v.id, v.kind, v.ref, v.vm, v.reveal
 	kube, hv := a.kube, a.opt.Hyper
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	v.cancel = cancel
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var (
 			out string
@@ -293,6 +298,10 @@ func (v *textView) clamp() {
 }
 
 func (v *textView) Close() {
+	if v.cancel != nil {
+		v.cancel()
+		v.cancel = nil
+	}
 	// Drop revealed secrets from memory when the view closes.
 	v.lines, v.rows, v.rowsFor = nil, nil, 0
 	v.reveal = false

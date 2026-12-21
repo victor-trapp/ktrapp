@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"sort"
 	"strings"
@@ -136,7 +137,9 @@ type App struct {
 	gen       int // bumped on context switch; stale resource lists are dropped
 	resources []provider.Resource
 	// discovering is true while the resource types are being listed.
-	discovering bool
+	discovering       bool
+	discoveryFailures int
+	discoverAfter     time.Time
 
 	stack  []View
 	nextID int
@@ -214,23 +217,13 @@ func (a *App) top() View { return a.stack[len(a.stack)-1] }
 
 // --- data -------------------------------------------------------------------
 
-// fetchTimeout is shorter than the refresh interval where possible, so
-// refreshes don't pile up behind a hung backend.
-func (a *App) fetchTimeout() time.Duration {
-	t := a.opt.Interval
-	if t < 5*time.Second { // includes manual-only (negative)
-		t = 5 * time.Second
-	}
-	if t > 15*time.Second {
-		t = 15 * time.Second
-	}
-	return t
-}
+// Single-flight refreshes allow a slow list to finish even in manual mode.
+func (a *App) fetchTimeout() time.Duration { return 15 * time.Second }
 
 // loadResources asks the API server which resources it has. Only the well-known
 // ones can be opened until it answers, so a failure is tried again.
 func (a *App) loadResources() tea.Cmd {
-	if a.kube == nil || a.discovering {
+	if a.kube == nil || a.discovering || time.Now().Before(a.discoverAfter) {
 		return nil
 	}
 	a.discovering = true
@@ -249,6 +242,26 @@ func (a *App) tick() tea.Cmd {
 		return nil
 	}
 	return after(a.opt.Interval, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+// Either the object version or the table invalidation watch must change
+// before an expensive detail read. Describe has no collection RV.
+func (a *App) refreshDue() bool {
+	if _, ok := a.kube.(liveProvider); !ok {
+		return true
+	}
+	switch v := a.top().(type) {
+	case *listView:
+		switch v.spec.kind {
+		case "generic":
+			return v.dirty
+		case "containers":
+			return v.podVersion != v.currentPodVersion(a)
+		}
+	case *textView:
+		return false
+	}
+	return true
 }
 
 func (a *App) frameTick() tea.Cmd {
@@ -274,6 +287,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.discovering = false
 		if len(msg.res) > 0 { // a failed reload keeps what is known
 			a.resources = msg.res
+			a.discoveryFailures, a.discoverAfter = 0, time.Time{}
+		} else {
+			// Empty or malformed discovery can have HTTP status 200.
+			delay := min(5*time.Minute, 10*time.Second<<min(a.discoveryFailures, 5))
+			a.discoveryFailures++
+			a.discoverAfter = time.Now().Add(delay + rand.N(delay/4))
 		}
 		return a, nil
 
@@ -281,7 +300,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds := []tea.Cmd{a.tick(), a.fetch(false), a.reapForwards()}
 		// Don't start again while an answer is on its way, or a list slower
 		// than the interval would never show.
-		if r, ok := a.top().(refresher); ok && a.dialog == nil && !r.busy() {
+		// Describe and arbitrary server-rendered lists may hit storage.
+		// Reload on changes or explicit Ctrl+R.
+		if r, ok := a.top().(refresher); ok && a.dialog == nil && !r.busy() && a.refreshDue() {
 			cmds = append(cmds, r.Refresh(a))
 		}
 		if len(a.resources) == 0 {
@@ -368,6 +389,7 @@ func (a *App) useCluster(k provider.Cluster, view, note string) tea.Cmd {
 	if a.kube == nil || k.Context() != a.kube.Context() {
 		a.gen++
 		a.resources, a.discovering = nil, false
+		a.discoveryFailures, a.discoverAfter = 0, time.Time{}
 		a.hist.forget("node/", "pod/")
 	}
 	a.kube = k
@@ -448,6 +470,9 @@ func (a *App) handleKey(k tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	case "ctrl+r":
+		if r, ok := a.top().(refresher); a.fetching() || (ok && r.busy()) {
+			return a.flashInfo("refresh already running")
+		}
 		return tea.Batch(a.refreshAll(), a.loadResources(), a.flashInfo("refreshing…"))
 	case "esc":
 		if f, ok := a.top().(filterer); ok && f.Filter() != "" {
@@ -489,6 +514,9 @@ func (a *App) quit() tea.Cmd {
 		}
 		return nil
 	}
+	for _, s := range a.sources {
+		s.close()
+	}
 	for _, f := range a.forwards {
 		f.Stop()
 	}
@@ -524,9 +552,9 @@ func (a *App) world() *world { return worldOf(a.worldName()) }
 func (a *App) push(v View) tea.Cmd {
 	a.stack = append(a.stack, a.adopt(v))
 	if in, ok := v.(initer); ok {
-		return in.Init(a)
+		return tea.Batch(in.Init(a), a.updateFeed())
 	}
-	return nil
+	return a.updateFeed()
 }
 
 func (a *App) back() tea.Cmd {
@@ -541,9 +569,9 @@ func (a *App) back() tea.Cmd {
 		s.OnSnapshot(a)
 	}
 	if r, ok := a.top().(refresher); ok {
-		return r.Refresh(a)
+		return tea.Batch(r.Refresh(a), a.updateFeed())
 	}
-	return nil
+	return a.updateFeed()
 }
 
 func (a *App) resetTo(name, arg string) tea.Cmd {
@@ -558,9 +586,9 @@ func (a *App) resetTo(name, arg string) tea.Cmd {
 	}
 	a.stack = []View{a.adopt(v)}
 	if in, ok := v.(initer); ok {
-		return in.Init(a)
+		return tea.Batch(in.Init(a), a.updateFeed())
 	}
-	return nil
+	return a.updateFeed()
 }
 
 func (a *App) cycleRoot(delta int) tea.Cmd {

@@ -140,7 +140,7 @@ func fakeKube(t *testing.T) (*Kube, *fakeAPI) {
 
 // One slow answer from metrics-server must not blank CPU and memory for a
 // minute; a cluster without it must not be asked every time.
-func TestMetricsBackOffOnlyWhenAbsent(t *testing.T) {
+func TestMetricsBackOffAndRecover(t *testing.T) {
 	const ok = `{"items":[{"metadata":{"name":"n1"},"usage":{"cpu":"100m","memory":"1Mi"}}]}`
 	k, api := fakeKube(t)
 	api.set("/apis/metrics.k8s.io", status(503, `{}`))
@@ -148,8 +148,12 @@ func TestMetricsBackOffOnlyWhenAbsent(t *testing.T) {
 		t.Fatal("metrics from a server that is down")
 	}
 	api.set("/apis/metrics.k8s.io", status(200, ok))
+	if k.Fetch(t.Context()).Meta.KubeMetrics {
+		t.Error("the 503 cooldown was ignored")
+	}
+	k.shared.reads.now = func() time.Time { return time.Now().Add(15 * time.Second) }
 	if !k.Fetch(t.Context()).Meta.KubeMetrics {
-		t.Error("a 503 stopped the next refresh from asking for metrics")
+		t.Error("a temporary 503 was mistaken for a missing metrics API")
 	}
 
 	k, api = fakeKube(t)
@@ -220,7 +224,11 @@ func TestUnreadableAlertmanagerKeepsSayingSo(t *testing.T) {
 			t.Fatalf("refresh %d: %+v", i+1, got)
 		}
 	}
+	if len(api.seen) != 1 {
+		t.Fatalf("overloaded Alertmanager received %d requests during cooldown", len(api.seen))
+	}
 	api.set(svc, status(200, `[]`))
+	k.shared.reads.now = func() time.Time { return time.Now().Add(15 * time.Second) }
 	if got := k.alertmanager(t.Context()); len(got) != 0 {
 		t.Errorf("back up, but still %+v", got)
 	}

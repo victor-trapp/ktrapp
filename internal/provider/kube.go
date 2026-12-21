@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
@@ -37,17 +39,20 @@ type Kube struct {
 	restCfg   *rest.Config // short timeout: every ordinary call
 	streamCfg *rest.Config // no timeout: logs and port-forwards live long
 
-	client  kubernetes.Interface
-	stream  kubernetes.Interface
-	dynamic dynamic.Interface
-	disco   discovery.CachedDiscoveryInterface
-	mapper  meta.RESTMapper
+	client   kubernetes.Interface
+	stream   kubernetes.Interface
+	dynamic  dynamic.Interface
+	metadata metadata.Interface
+	disco    discovery.CachedDiscoveryInterface
+	mapper   meta.RESTMapper
 
 	shared *kubeShared
+	feed   *kubeFeed
 }
 
 // kubeShared is state that Scoped copies of one Kube have in common.
 type kubeShared struct {
+	reads       readGate
 	mu          sync.Mutex
 	version     string
 	metricsSkip int // fetches to skip before asking metrics-server again
@@ -99,6 +104,8 @@ func NewKube(kubeconfigPath, contextName, namespace string) (*Kube, error) {
 	// UI.
 	restCfg.WarningHandler = rest.NoWarnings{}
 
+	shared := &kubeShared{reads: readGate{now: time.Now}}
+	restCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return guardedTransport{&shared.reads, rt} })
 	streamCfg := rest.CopyConfig(restCfg)
 	restCfg.Timeout = requestTimeout
 
@@ -109,6 +116,10 @@ func NewKube(kubeconfigPath, contextName, namespace string) (*Kube, error) {
 	stream, err := kubernetes.NewForConfig(streamCfg)
 	if err != nil {
 		return nil, fmt.Errorf("build streaming client: %w", err)
+	}
+	md, err := metadata.NewForConfig(streamCfg)
+	if err != nil {
+		return nil, fmt.Errorf("build metadata client: %w", err)
 	}
 	dyn, err := dynamic.NewForConfig(restCfg)
 	if err != nil {
@@ -129,9 +140,10 @@ func NewKube(kubeconfigPath, contextName, namespace string) (*Kube, error) {
 		client:     client,
 		stream:     stream,
 		dynamic:    dyn,
+		metadata:   md,
 		disco:      cached,
 		mapper:     restmapper.NewDeferredDiscoveryRESTMapper(cached),
-		shared:     &kubeShared{},
+		shared:     shared,
 	}, nil
 }
 
@@ -169,6 +181,7 @@ func (k *Kube) Namespace() string { return k.namespace }
 
 func (k *Kube) Scoped(namespace string) Cluster {
 	c := *k
+	c.feed = nil
 	c.namespace = namespace
 	return &c
 }
@@ -193,7 +206,12 @@ func (k *Kube) Switch(contextName string) (Cluster, error) {
 // Fetch collects the snapshot. The calls run concurrently, because over a VPN
 // or a port-forward their latencies would add up.
 func (k *Kube) Fetch(ctx context.Context) Snapshot {
+	f := k.feed
+	if f == nil {
+		f = &kubeFeed{}
+	}
 	snap := Snapshot{TakenAt: time.Now()}
+	snap.Meta.PodsOnly = f.podsOnly
 	snap.Meta.KubeContext = Clean(k.context)
 	snap.Meta.Namespace = k.namespace
 
@@ -214,47 +232,76 @@ func (k *Kube) Fetch(ctx context.Context) Snapshot {
 	}
 
 	run(func() {
-		if nodes, err := k.nodes(ctx); err != nil {
-			fail("nodes", err)
-		} else {
-			snap.Nodes = nodes
-		}
-	})
-	run(func() {
-		if pods, err := k.pods(ctx); err != nil {
+		pods, err := readCollection(ctx, f.lifetime, &f.pods, k.client.CoreV1().Pods(k.namespace).List,
+			k.stream.CoreV1().Pods(k.namespace).Watch, fromCache, convertPod)
+		if err != nil {
 			fail("pods", err)
 		} else {
 			snap.Pods = pods
 		}
 	})
-	run(func() {
-		if events, err := k.events(ctx); err != nil {
-			fail("events", err)
-		} else {
-			snap.Events = events
-		}
-	})
-	run(func() {
-		if wl, err := k.workloads(ctx); err != nil {
-			fail("workloads", err)
-		} else {
-			snap.Workloads = wl
-		}
-	})
-	if k.metricsDue() {
+	if !f.podsOnly {
 		run(func() {
-			var absent bool
-			nodeMetrics, podMetrics, absent = k.metrics(ctx)
-			k.metricsResult(absent)
+			nodes, err := readCollection(ctx, f.lifetime, &f.nodes, k.client.CoreV1().Nodes().List,
+				k.stream.CoreV1().Nodes().Watch, fromCache, convertNode)
+			if err != nil {
+				fail("nodes", err)
+			} else {
+				snap.Nodes = nodes
+			}
+		})
+		run(func() {
+			events, err := readCollection(ctx, f.lifetime, &f.events, k.client.CoreV1().Events(k.namespace).List,
+				k.stream.CoreV1().Events(k.namespace).Watch, metav1.ListOptions{Limit: eventLimit}, convertEvent)
+			if err != nil {
+				fail("events", err)
+				return
+			}
+			sort.Slice(events, func(i, j int) bool { return events[i].Last.After(events[j].Last) })
+			snap.Events = events[:min(len(events), 300)]
+		})
+		run(func() {
+			wl, err := k.workloads(ctx, f)
+			if err != nil {
+				fail("workloads", err)
+			} else {
+				snap.Workloads = wl
+			}
+		})
+		run(func() {
+			if time.Now().After(f.nextAlerts) {
+				f.alerts = k.alertmanager(ctx)
+				f.nextAlerts = time.Now().Add(time.Minute)
+			}
+			snap.Alerts = f.alerts
 		})
 	}
 	run(func() {
-		snap.Alerts = k.alertmanager(ctx)
+		// metrics.k8s.io does not support watching. Sample at most twice
+		// per minute and never record a cached measurement a second time.
+		if !f.metricsAbsent && time.Since(f.metricTime) >= 30*time.Second && (k.feed != nil || k.metricsDue()) {
+			f.nodeMetrics, f.podMetrics, f.metricsAbsent = k.metrics(ctx, f.podsOnly)
+			if k.feed == nil {
+				k.metricsResult(f.metricsAbsent)
+			}
+			f.metricTime = time.Now()
+		} else {
+			snap.Meta.CachedMetrics = true
+		}
+		nodeMetrics, podMetrics = f.nodeMetrics, f.podMetrics
+		snap.Meta.MetricsAt = f.metricTime
 	})
 	var version string
-	run(func() { version = k.serverVersion(ctx) })
+	run(func() {
+		if !f.versionTried {
+			f.version = k.serverVersion(ctx)
+			f.versionTried = true
+		}
+		version = f.version
+	})
 	wg.Wait()
 	snap.Meta.KubeVersion = version
+	snap.Meta.WatchStale = f.stale()
 
 	for i := range snap.Nodes {
 		if u, ok := nodeMetrics[snap.Nodes[i].Name]; ok {
@@ -272,7 +319,7 @@ func (k *Kube) Fetch(ctx context.Context) Snapshot {
 	snap.Meta.KubeMetrics = nodeMetrics != nil || podMetrics != nil
 
 	// Every list failing is one problem, not four.
-	if len(snap.Errors) == 4 {
+	if len(snap.Errors) == 4 || f.podsOnly && len(snap.Errors) == 1 {
 		first := snap.Errors[0].(*SourceError)
 		snap.Errors = []error{&SourceError{Source: "kubernetes", Err: first.Err}}
 	}
@@ -305,68 +352,58 @@ func (k *Kube) serverVersion(ctx context.Context) string {
 	return Clean(info.GitVersion)
 }
 
-func (k *Kube) nodes(ctx context.Context) ([]Node, error) {
-	list, err := k.client.CoreV1().Nodes().List(ctx, fromCache)
-	if err != nil {
-		return nil, err
+func convertNode(n *corev1.Node) Node {
+	node := Node{
+		Name:          Clean(n.Name),
+		Roles:         nodeRoles(n.Labels),
+		Version:       Clean(n.Status.NodeInfo.KubeletVersion),
+		Created:       n.CreationTimestamp.Time,
+		Status:        "Unknown",
+		Health:        HealthWarning,
+		Unschedulable: n.Spec.Unschedulable,
+		OS:            Clean(n.Status.NodeInfo.OSImage),
+		Runtime:       Clean(n.Status.NodeInfo.ContainerRuntimeVersion),
+		Kernel:        Clean(n.Status.NodeInfo.KernelVersion),
+		CPUAlloc:      n.Status.Allocatable.Cpu().MilliValue(),
+		MemAlloc:      n.Status.Allocatable.Memory().Value(),
 	}
 
-	out := make([]Node, 0, len(list.Items))
-	for _, n := range list.Items {
-		node := Node{
-			Name:          Clean(n.Name),
-			Roles:         nodeRoles(n.Labels),
-			Version:       Clean(n.Status.NodeInfo.KubeletVersion),
-			Created:       n.CreationTimestamp.Time,
-			Status:        "Unknown",
-			Health:        HealthWarning,
-			Unschedulable: n.Spec.Unschedulable,
-			OS:            Clean(n.Status.NodeInfo.OSImage),
-			Runtime:       Clean(n.Status.NodeInfo.ContainerRuntimeVersion),
-			Kernel:        Clean(n.Status.NodeInfo.KernelVersion),
-			CPUAlloc:      n.Status.Allocatable.Cpu().MilliValue(),
-			MemAlloc:      n.Status.Allocatable.Memory().Value(),
-		}
-
-		for _, c := range n.Status.Conditions {
-			switch c.Type {
-			case corev1.NodeReady:
-				switch c.Status {
-				case corev1.ConditionTrue:
-					node.Status, node.Health = "Ready", HealthOK
-				case corev1.ConditionFalse:
-					node.Status, node.Health = "NotReady", HealthDown
-				default:
-					node.Status, node.Health = "Unknown", HealthWarning
-				}
-			case corev1.NodeMemoryPressure, corev1.NodeDiskPressure, corev1.NodePIDPressure, corev1.NodeNetworkUnavailable:
-				if c.Status == corev1.ConditionTrue {
-					node.Pressure = append(node.Pressure, string(c.Type))
-				}
+	for _, c := range n.Status.Conditions {
+		switch c.Type {
+		case corev1.NodeReady:
+			switch c.Status {
+			case corev1.ConditionTrue:
+				node.Status, node.Health = "Ready", HealthOK
+			case corev1.ConditionFalse:
+				node.Status, node.Health = "NotReady", HealthDown
+			default:
+				node.Status, node.Health = "Unknown", HealthWarning
+			}
+		case corev1.NodeMemoryPressure, corev1.NodeDiskPressure, corev1.NodePIDPressure, corev1.NodeNetworkUnavailable:
+			if c.Status == corev1.ConditionTrue {
+				node.Pressure = append(node.Pressure, string(c.Type))
 			}
 		}
-
-		// A cordoned node is Ready but takes no new pods, so mark it as a
-		// warning.
-		if n.Spec.Unschedulable {
-			node.Status += ",SchedulingDisabled"
-			node.Health = Worst(node.Health, HealthWarning)
-		}
-		if len(node.Pressure) > 0 {
-			node.Health = Worst(node.Health, HealthWarning)
-		}
-
-		for _, addr := range n.Status.Addresses {
-			if addr.Type == corev1.NodeInternalIP {
-				node.Internal = Clean(addr.Address)
-				break
-			}
-		}
-
-		out = append(out, node)
 	}
 
-	return out, nil
+	// A cordoned node is Ready but takes no new pods, so mark it as a
+	// warning.
+	if n.Spec.Unschedulable {
+		node.Status += ",SchedulingDisabled"
+		node.Health = Worst(node.Health, HealthWarning)
+	}
+	if len(node.Pressure) > 0 {
+		node.Health = Worst(node.Health, HealthWarning)
+	}
+
+	for _, addr := range n.Status.Addresses {
+		if addr.Type == corev1.NodeInternalIP {
+			node.Internal = Clean(addr.Address)
+			break
+		}
+	}
+
+	return node
 }
 
 func nodeRoles(labels map[string]string) string {
@@ -383,30 +420,18 @@ func nodeRoles(labels map[string]string) string {
 	return strings.Join(roles, ",")
 }
 
-func (k *Kube) pods(ctx context.Context) ([]Pod, error) {
-	list, err := k.client.CoreV1().Pods(k.namespace).List(ctx, fromCache)
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]Pod, 0, len(list.Items))
-	for i := range list.Items {
-		out = append(out, convertPod(&list.Items[i]))
-	}
-	return out, nil
-}
-
 // convertPod is shared with the fixture tests, so it takes the API type.
 func convertPod(p *corev1.Pod) Pod {
 	pod := Pod{
-		Namespace: Clean(p.Namespace),
-		Name:      Clean(p.Name),
-		Phase:     string(p.Status.Phase),
-		Node:      Clean(p.Spec.NodeName),
-		IP:        Clean(p.Status.PodIP),
-		Created:   p.CreationTimestamp.Time,
-		Labels:    CleanLabels(p.Labels),
-		TotalN:    len(p.Spec.Containers),
+		ResourceVersion: p.ResourceVersion,
+		Namespace:       Clean(p.Namespace),
+		Name:            Clean(p.Name),
+		Phase:           string(p.Status.Phase),
+		Node:            Clean(p.Spec.NodeName),
+		IP:              Clean(p.Status.PodIP),
+		Created:         p.CreationTimestamp.Time,
+		Labels:          CleanLabels(p.Labels),
+		TotalN:          len(p.Spec.Containers),
 	}
 	sidecar := sidecars(p)
 	pod.TotalN += len(sidecar)
@@ -599,36 +624,22 @@ func podHealth(p *corev1.Pod, pod Pod) Health {
 // newest ones may be missing.
 const eventLimit = 1000
 
-func (k *Kube) events(ctx context.Context) ([]Event, error) {
-	list, err := k.client.CoreV1().Events(k.namespace).List(ctx, metav1.ListOptions{Limit: eventLimit})
-	if err != nil {
-		return nil, err
+func convertEvent(e *corev1.Event) Event {
+	count := e.Count
+	if e.Series != nil && e.Series.Count > count {
+		count = e.Series.Count
 	}
-
-	out := make([]Event, 0, len(list.Items))
-	for _, e := range list.Items {
-		count := e.Count
-		if e.Series != nil && e.Series.Count > count {
-			count = e.Series.Count
-		}
-		out = append(out, Event{
-			UID:       string(e.UID),
-			Namespace: Clean(e.Namespace),
-			Type:      Clean(e.Type),
-			Reason:    Clean(e.Reason),
-			Kind:      Clean(e.InvolvedObject.Kind),
-			Name:      Clean(e.InvolvedObject.Name),
-			Message:   oneLine(e.Message),
-			Count:     count,
-			Last:      eventTime(e),
-		})
+	return Event{
+		UID:       string(e.UID),
+		Namespace: Clean(e.Namespace),
+		Type:      Clean(e.Type),
+		Reason:    Clean(e.Reason),
+		Kind:      Clean(e.InvolvedObject.Kind),
+		Name:      Clean(e.InvolvedObject.Name),
+		Message:   oneLine(e.Message),
+		Count:     count,
+		Last:      eventTime(*e),
 	}
-
-	sort.Slice(out, func(i, j int) bool { return out[i].Last.After(out[j].Last) })
-	if len(out) > 300 {
-		out = out[:300]
-	}
-	return out, nil
 }
 
 // eventTime prefers the series/last-seen timestamps, falling back to creation.
@@ -646,49 +657,35 @@ func eventTime(e corev1.Event) time.Time {
 	return e.CreationTimestamp.Time
 }
 
-func (k *Kube) workloads(ctx context.Context) ([]Workload, error) {
-	var (
-		out  []Workload
-		errs []error
-	)
+func (k *Kube) workloads(ctx context.Context, f *kubeFeed) ([]Workload, error) {
+	apps, streams, ns := k.client.AppsV1(), k.stream.AppsV1(), k.namespace
+	deployments, e1 := readCollection(ctx, f.lifetime, &f.deployments, apps.Deployments(ns).List, streams.Deployments(ns).Watch, fromCache,
+		func(d *appsv1.Deployment) Workload { return deploymentWorkload(*d) })
+	stateful, e2 := readCollection(ctx, f.lifetime, &f.stateful, apps.StatefulSets(ns).List, streams.StatefulSets(ns).Watch, fromCache, statefulWorkload)
+	daemon, e3 := readCollection(ctx, f.lifetime, &f.daemon, apps.DaemonSets(ns).List, streams.DaemonSets(ns).Watch, fromCache, daemonWorkload)
+	return append(append(deployments, stateful...), daemon...), errors.Join(e1, e2, e3)
+}
 
-	if list, err := k.client.AppsV1().Deployments(k.namespace).List(ctx, fromCache); err != nil {
-		errs = append(errs, err)
-	} else {
-		for _, d := range list.Items {
-			out = append(out, deploymentWorkload(d))
-		}
+func statefulWorkload(s *appsv1.StatefulSet) Workload {
+	w := Workload{
+		Kind: "StatefulSet", Namespace: Clean(s.Namespace), Name: Clean(s.Name),
+		Desired: replicas(s.Spec.Replicas), Ready: s.Status.ReadyReplicas,
+		Available: s.Status.AvailableReplicas, Updated: s.Status.UpdatedReplicas,
+		Created: s.CreationTimestamp.Time, Selector: selectorLabels(s.Spec.Selector),
 	}
-	if list, err := k.client.AppsV1().StatefulSets(k.namespace).List(ctx, fromCache); err != nil {
-		errs = append(errs, err)
-	} else {
-		for _, s := range list.Items {
-			w := Workload{
-				Kind: "StatefulSet", Namespace: Clean(s.Namespace), Name: Clean(s.Name),
-				Desired: replicas(s.Spec.Replicas), Ready: s.Status.ReadyReplicas,
-				Available: s.Status.AvailableReplicas, Updated: s.Status.UpdatedReplicas,
-				Created: s.CreationTimestamp.Time, Selector: selectorLabels(s.Spec.Selector),
-			}
-			w.Health, w.Reason = replicaHealth(w.Desired, w.Ready)
-			out = append(out, w)
-		}
-	}
-	if list, err := k.client.AppsV1().DaemonSets(k.namespace).List(ctx, fromCache); err != nil {
-		errs = append(errs, err)
-	} else {
-		for _, d := range list.Items {
-			w := Workload{
-				Kind: "DaemonSet", Namespace: Clean(d.Namespace), Name: Clean(d.Name),
-				Desired: d.Status.DesiredNumberScheduled, Ready: d.Status.NumberReady,
-				Available: d.Status.NumberAvailable, Updated: d.Status.UpdatedNumberScheduled,
-				Created: d.CreationTimestamp.Time, Selector: selectorLabels(d.Spec.Selector),
-			}
-			w.Health, w.Reason = replicaHealth(w.Desired, w.Ready)
-			out = append(out, w)
-		}
-	}
+	w.Health, w.Reason = replicaHealth(w.Desired, w.Ready)
+	return w
+}
 
-	return out, errors.Join(errs...)
+func daemonWorkload(d *appsv1.DaemonSet) Workload {
+	w := Workload{
+		Kind: "DaemonSet", Namespace: Clean(d.Namespace), Name: Clean(d.Name),
+		Desired: d.Status.DesiredNumberScheduled, Ready: d.Status.NumberReady,
+		Available: d.Status.NumberAvailable, Updated: d.Status.UpdatedNumberScheduled,
+		Created: d.CreationTimestamp.Time, Selector: selectorLabels(d.Spec.Selector),
+	}
+	w.Health, w.Reason = replicaHealth(w.Desired, w.Ready)
+	return w
 }
 
 func deploymentWorkload(d appsv1.Deployment) Workload {
@@ -763,7 +760,7 @@ func (k *Kube) metricsResult(absent bool) {
 // metrics reads metrics.k8s.io with raw requests, to avoid pulling in the
 // metrics client module for two GETs. Pods and nodes are separate, because an
 // account limited to a namespace can often read only the pods.
-func (k *Kube) metrics(ctx context.Context) (nodes, pods map[string]usage, absent bool) {
+func (k *Kube) metrics(ctx context.Context, podsOnly bool) (nodes, pods map[string]usage, absent bool) {
 	read := func(path string) (map[string]usage, error) {
 		body, err := k.client.CoreV1().RESTClient().Get().AbsPath(path).DoRaw(ctx)
 		if err != nil {
@@ -775,9 +772,12 @@ func (k *Kube) metrics(ctx context.Context) (nodes, pods map[string]usage, absen
 	if k.namespace != "" {
 		path = "/apis/metrics.k8s.io/v1beta1/namespaces/" + segment(k.namespace) + "/pods"
 	}
-	nodes, nerr := read("/apis/metrics.k8s.io/v1beta1/nodes")
+	var nerr error
+	if !podsOnly {
+		nodes, nerr = read("/apis/metrics.k8s.io/v1beta1/nodes")
+	}
 	pods, perr := read(path)
-	return nodes, pods, nerr != nil && perr != nil && isAbsent(nerr) && isAbsent(perr)
+	return nodes, pods, (podsOnly || (nerr != nil && isAbsent(nerr))) && perr != nil && isAbsent(perr)
 }
 
 func decodeMetrics(body []byte) (map[string]usage, error) {

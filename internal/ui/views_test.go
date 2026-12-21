@@ -148,6 +148,11 @@ func TestDiscoveryIsTriedAgain(t *testing.T) {
 		t.Fatal("the first discovery should have failed")
 	}
 	r.send(tickMsg{})
+	if len(r.a.resources) != 0 || r.a.discoverAfter.IsZero() {
+		t.Fatal("failed discovery retried immediately")
+	}
+	r.a.discoverAfter = time.Time{}
+	r.send(tickMsg{})
 	if len(r.a.resources) == 0 {
 		t.Fatal("custom resources stayed unknown after the cluster came back")
 	}

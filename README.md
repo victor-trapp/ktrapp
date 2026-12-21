@@ -46,6 +46,48 @@ The pods panel says whether a failing pod is still restarting, and describing a 
 or pod starts with the same history. It's only kept in memory, so it starts again each
 time you open ktrapp.
 
+### Live updates and read-only access
+
+For a shared cluster, start with a dedicated read-only account. A RoleBinding
+to the [pod reader](docs/pod-reader.yaml) in one namespace grants only
+`list` and `watch` on pods. Set the same namespace in the UI.
+
+```sh
+: "${READONLY_KUBECONFIG:?Set the path to a read-only kubeconfig}"
+: "${NAMESPACE:?Choose a namespace}"
+empty=$(mktemp) || exit 1
+KTRAPP_CONFIG="$empty" ktrapp --kubeconfig "$READONLY_KUBECONFIG" --no-proxmox \
+  --readonly --namespace "$NAMESPACE" --view pods --interval 5s
+rm -f "$empty"
+```
+
+* With Kubernetes alone, Pods uses a scoped LIST followed by a watch.
+  The alert tile covers pods. Open Alerts or System for cluster-wide checks
+  within your account’s scope. With Proxmox enabled, node links also need
+  the full dashboard feed.
+* The full feed watches pods, nodes, events, deployments, stateful sets and
+  daemon sets. Grant `list` and `watch` only for the resources you intend
+  to monitor. A **STALE** badge means at least one stream is unavailable.
+  A disconnected watch backs off and resumes from its last version. If RBAC
+  denies watching, use **Ctrl+R** to request a fresh snapshot.
+* The interval controls how often the terminal samples the streams.
+  Each active feed queries pod metrics at most twice per minute. The full
+  feed also queries node metrics at that rate. Cached metrics do not count
+  as new history readings.
+  The footer shows the last sample time. An absent or forbidden API
+  stays off for that feed until refresh or a view or scope change.
+  The full feed samples in-cluster Alertmanager at most once a minute.
+* A generic table reloads after a change notification. Container details
+  refresh when the pod version changes. Describe, Secret tables and tables
+  without a usable watch show a snapshot. Press **Ctrl+R** to reload.
+  `--interval 0` disables background refresh and Kubernetes watches.
+  A manual refresh still makes API calls. Repeated refresh keys while a
+  request is running are coalesced.
+
+`--readonly` disables write actions in the UI. Use RBAC to limit what can
+be read, including Secrets, logs and `services/proxy`. The pod reader leaves
+these out. An operator who can read a Secret can still reveal its values.
+
 ### Planet detail
 
 [View the solar system with alert moons and constellations](docs/universe.png)
@@ -369,7 +411,7 @@ to fix.
 | `--proxmox-insecure` | off | skips the certificate check for this run |
 | `--alertmanager` | found in the cluster | URL of one that runs somewhere else |
 | `--no-kube`, `--no-proxmox` | off | leaves one side out |
-| `--interval` | `5s` | how often it refreshes, minimum `2s`, `0` is only with <kbd>ctrl+r</kbd> |
+| `--interval` | `5s` | how often to sample live data, minimum `2s`, `0` is only with <kbd>ctrl+r</kbd> |
 | `--view` | `system` | first view, can be any resource |
 | `--no-anim` | off | planets stay still |
 
@@ -390,7 +432,7 @@ config.
 |---|---|
 | `command not found: ktrapp` | add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal |
 | `no kubernetes context selected` | run `kubectl config use-context <name>`, or pick one in `ktrapp config init` |
-| CPU and memory are `n/a` | the cluster doesn't have metrics-server |
+| CPU and memory are `n/a` | check metrics-server and read access to metrics.k8s.io, then press **Ctrl+R** |
 | Proxmox connects but the lists are empty | the token has no permissions, check the `pveum acl` command above |
 | the fingerprint doesn't match the pinned one | if you renewed the certificate, run `ktrapp config init` again. If you didn't, find out what's answering on that address first |
 | the colours look wrong over SSH | try `COLORTERM=truecolor ktrapp` |

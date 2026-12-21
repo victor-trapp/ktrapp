@@ -186,6 +186,9 @@ func (a *App) badges() []string {
 	if a.opt.Hyper != nil && a.missing("vms") != nil {
 		out = append(out, sBadgeDanger.Render("PROXMOX UNREACHABLE"))
 	}
+	if a.snap.Meta.WatchStale {
+		out = append(out, sBadgeWarn.Render("STALE"))
+	}
 	if a.snap.Meta.TLSUnverified {
 		out = append(out, sBadgeDanger.Render("TLS UNVERIFIED"))
 	}
@@ -210,7 +213,11 @@ type tile struct {
 // other half of the lab goes first, then load. Alerts stay longest.
 func (a *App) tiles(room int) []tile {
 	first, second := a.alertWords()
-	alerts := tile{14, [3]string{sMuted.Render("ALERTS"), first, second}}
+	label := "ALERTS"
+	if a.snap.Meta.PodsOnly {
+		label = "POD ALERTS"
+	}
+	alerts := tile{14, [3]string{sMuted.Render(label), first, second}}
 
 	var sets [][]tile
 	if l := a.load(); l.of != "" {
@@ -260,6 +267,12 @@ func (a *App) alertWords() (first, second string) {
 	case warn > 0:
 		return warnings, ""
 	}
+	if a.snap.Meta.WatchStale {
+		return sWarn.Render("stale data"), ""
+	}
+	if a.snap.Meta.PodsOnly {
+		return sOK.Render("pods quiet"), ""
+	}
 	return sOK.Render(glyphOK + " all quiet"), ""
 }
 
@@ -290,7 +303,7 @@ func (a *App) load() load {
 		}
 		return l
 	}
-	if a.kube == nil {
+	if a.kube == nil || a.snap.Meta.PodsOnly {
 		return load{}
 	}
 	l := load{of: "k8s", why: "waiting"}
