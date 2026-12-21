@@ -225,7 +225,7 @@ func (v *solarView) Render(a *App, width, height int) string {
 	return strings.Join(out, "\n")
 }
 
-// placed is a planet with its position worked out, in pixels.
+// placed is a planet with its position worked out, in square units.
 type placed struct {
 	name     string
 	w        *world
@@ -238,11 +238,13 @@ type placed struct {
 
 // layout fits the six planets next to the Sun. With enough height they
 // alternate between two lanes, so each one can be bigger.
-func (v *solarView) layout(w, h int) (sun placed, ps []placed, tight bool) {
-	W, H := float64(w), float64(h*2)
+//
+// Room for labels is counted in rows, and the rest in square units.
+func (v *solarView) layout(w, h int, row float64) (sun placed, ps []placed, tight bool) {
+	W, H := float64(w), float64(h)*row
 
-	r := min(H/2-3, W*0.2)
-	sun = placed{name: "system", w: worlds["system"], x: -0.25 * r, y: H/2 - 1, r: r}
+	r := min(H/2-1.5*row, W*0.2)
+	sun = placed{name: "system", w: worlds["system"], x: -0.25 * r, y: H/2 - 0.5*row, r: r}
 	left := sun.x + r + 2
 
 	names := solarOrder[1:]
@@ -254,9 +256,9 @@ func (v *solarView) layout(w, h int) (sun placed, ps []placed, tight bool) {
 	// are wide enough for a moon.
 	gap := 2.0
 	reach := func(i int) float64 { wd := worlds[names[i]]; return wd.size * max(1, wd.ring) }
-	step, unit := 1, H-8
+	step, unit := 1, H-4*row
 	if lanes {
-		step, unit, gap = 2, H/2-7, 7
+		step, unit, gap = 2, H/2-3.5*row, 7
 	}
 	for i := 0; i+step < len(names); i++ {
 		unit = min(unit, (slot*float64(step)-gap)/((reach(i)+reach(i+step))/2))
@@ -264,15 +266,15 @@ func (v *solarView) layout(w, h int) (sun placed, ps []placed, tight bool) {
 	unit = max(unit, 4)
 
 	for i, n := range names {
-		p := placed{name: n, w: worlds[n], x: left + slot*(float64(i)+0.5), y: H/2 - 3}
+		p := placed{name: n, w: worlds[n], x: left + slot*(float64(i)+0.5), y: H/2 - 1.5*row}
 		if lanes {
-			p.y = H*0.25 - 1
+			p.y = H*0.25 - 0.5*row
 			if i%2 == 1 {
-				p.y = H*0.75 - 3
+				p.y = H*0.75 - 1.5*row
 			}
 		}
 		p.r = max(p.w.size*unit/2, 1.5)
-		p.labelRow = int(p.y+p.r)/2 + 1
+		p.labelRow = int((p.y+p.r)/row) + 1
 		ps = append(ps, p)
 	}
 	return sun, ps, tight
@@ -280,8 +282,10 @@ func (v *solarView) layout(w, h int) (sun placed, ps []placed, tight bool) {
 
 func (v *solarView) draw(a *App, w, h int) []string {
 	c := newCanvas(w, h)
+	scale, aspect := a.dots(w, h)
+	c.aspect = aspect
 	starfield(c, a.frame)
-	sun, ps, tight := v.layout(w, h)
+	sun, ps, tight := v.layout(w, h, aspect)
 	for i := range ps {
 		p := &ps[i]
 		p.status = a.census(p.name)
@@ -292,7 +296,7 @@ func (v *solarView) draw(a *App, w, h int) []string {
 			if h >= 15 && i%2 == 0 {
 				last = h/2 - 2
 			}
-			p.labelRow = max(p.labelRow, min(last, int(math.Ceil((p.y+p.r+moonGap+moonRadius)/2))))
+			p.labelRow = max(p.labelRow, min(last, int(math.Ceil((p.y+p.r+moonGap+moonRadius)/aspect))))
 		}
 	}
 	drawConstellations(c, sun, ps)
@@ -307,7 +311,7 @@ func (v *solarView) draw(a *App, w, h int) []string {
 			st, gap = p.w.style(), 3.0
 		}
 		for th := -math.Pi / 2; th < math.Pi/2; th += gap / dist {
-			c.set(int(sun.x+dist*math.Cos(th)), int(sun.y+dist*math.Sin(th))/2, "·", st, 1)
+			c.set(int(sun.x+dist*math.Cos(th)), int((sun.y+dist*math.Sin(th))/aspect), "·", st, 1)
 		}
 
 		v.label(a, c, p, p.status, sel, tight)
@@ -315,20 +319,19 @@ func (v *solarView) draw(a *App, w, h int) []string {
 
 	// The Sun's own label sits under it, at the edge of the screen.
 	v.sunLabel(a, c, sun)
-	c.pixels(v.paint(a, c, sun, ps), systemID, 5)
+	c.pixels(v.paint(a, c, scale, sun, ps), systemID, 5)
 	return c.render()
 }
 
 // paint draws the Sun, the planets and their moons, or returns the last
 // painting if nothing in it has changed.
-func (v *solarView) paint(a *App, c *canvas, sun placed, ps []placed) *pixels {
+func (v *solarView) paint(a *App, c *canvas, scale int, sun placed, ps []placed) *pixels {
 	t := a.clock()
-	scale := dotScale(c.w, c.h)
-	key := fmt.Sprint(c.w, c.h, scale, t, v.sel, ps)
+	key := fmt.Sprint(c.w, c.h, scale, c.aspect, t, v.sel, ps)
 	if key == v.artKey {
 		return v.art
 	}
-	px := newPixels(c.w, c.h, scale)
+	px := newPixels(c.w, c.h, scale, c.aspect)
 	v.art, v.artKey = px, key
 	px.paint(sun.w, sun.x, sun.y, sun.r, t*sun.w.spin)
 	for _, p := range ps {
@@ -369,7 +372,7 @@ func (v *solarView) label(a *App, c *canvas, p placed, cen census, sel, tight bo
 
 		// Corner marks, so the selection does not rest on colour alone.
 		rx := int(p.r*max(1, p.w.ring)) + 2
-		x0, x1, y0 := int(p.x)-rx, int(p.x)+rx, int(p.y-p.r)/2-1
+		x0, x1, y0 := int(p.x)-rx, int(p.x)+rx, int((p.y-p.r)/c.aspect)-1
 		for _, m := range []struct {
 			x, y int
 			s    string
@@ -392,7 +395,7 @@ func (v *solarView) sunLabel(a *App, c *canvas, sun placed) {
 		name = " " + name + " "
 		st = lipgloss.NewStyle().Foreground(colBadge).Background(sun.w.color).Bold(true)
 	}
-	c.text(1, min(c.h-1, int(sun.y+sun.r)/2+1), name, st, 7)
+	c.text(1, min(c.h-1, int((sun.y+sun.r)/c.aspect)+1), name, st, 7)
 }
 
 // --- side panel -------------------------------------------------------------

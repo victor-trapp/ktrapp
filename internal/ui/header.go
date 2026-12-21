@@ -12,7 +12,7 @@ import (
 
 const (
 	portraitRows = 5
-	portraitW    = 14 // Saturn gets its rings into this; the others are 10
+	portraitW    = 14 // Saturn gets its rings into this; the others are narrower
 	margin       = 2  // blank columns at both ends of the header and footer
 )
 
@@ -25,7 +25,8 @@ func (a *App) header() []string {
 	}
 
 	w := a.world()
-	art, artW := w.portrait(portraitW, portraitRows, dotScale(portraitW, portraitRows), a.clock()*w.spin)
+	scale, aspect := a.dots(portraitW, portraitRows)
+	art, artW := w.portrait(portraitW, portraitRows, scale, aspect, a.clock()*w.spin)
 	gutter := strings.Repeat(" ", margin+(portraitW-artW)/2)
 
 	textX := margin + portraitW + 3

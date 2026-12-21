@@ -64,10 +64,10 @@ func (p placed) drawMoons(px *pixels, c *canvas, phase float64) {
 }
 
 func (p *pixels) moonFits(c *canvas, x, y, r float64) bool {
-	if x < r || y < r || x+r > float64(c.w) || y+r > float64(2*c.h) {
+	if x < r || y < r || x+r > float64(c.w) || y+r > c.aspect*float64(c.h) {
 		return false
 	}
-	for row := int(y-r) / 2; row <= int(y+r)/2 && row < c.h; row++ {
+	for row := int((y - r) / c.aspect); row <= int((y+r)/c.aspect) && row < c.h; row++ {
 		for col := int(x - r); col <= int(x+r) && col < c.w; col++ {
 			if c.cells[row][col].prio >= 6 {
 				return false

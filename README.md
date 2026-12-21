@@ -78,7 +78,8 @@ open areas of the sky. These patterns move to fit your window and disappear
 when space is tight. Their positions are decorative.
 
 If your terminal supports Kitty graphics with Unicode placeholders, you can
-switch to a 10 × 20 pixel image per cell with `KTRAPP_GRAPHICS=kitty ktrapp --demo`.
+switch to images, 10 pixels per column, with `KTRAPP_GRAPHICS=kitty ktrapp --demo`.
+ktrapp asks the terminal how big a cell is, so the planets fit any font.
 Set `KTRAPP_GRAPHICS=auto` to use images in Kitty and blocks elsewhere.
 
 ## Install

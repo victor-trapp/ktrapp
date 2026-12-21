@@ -159,6 +159,8 @@ type App struct {
 	hist    history // the last half hour of figures, for the graphs
 
 	width, height int
+	cellAspect    float64 // height of a cell over its width
+	cellKnown     bool    // the terminal has reported it for this window size
 	started       time.Time
 	frame         int
 	paused        bool // orbit animation
@@ -168,7 +170,7 @@ func New(o Options) *App {
 	if o.Interval == 0 {
 		o.Interval = 5 * time.Second
 	}
-	a := &App{opt: o, kube: o.Kube, sources: newSources(o), started: time.Now()}
+	a := &App{opt: o, kube: o.Kube, sources: newSources(o), started: time.Now(), cellAspect: blockAspect}
 
 	start := o.Start
 	if start == "" {
@@ -274,6 +276,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
+		a.cellKnown = false // the font may have changed
 		return a, nil
 
 	case sourceMsg:
@@ -375,6 +378,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return a, a.handleBurst(msg)
+	}
+
+	if aspect, ok := cellReply(msg); ok {
+		a.cellAspect, a.cellKnown = aspect, true
+		return a, nil
 	}
 
 	// Anything else (log lines, list data) belongs to the top view.
