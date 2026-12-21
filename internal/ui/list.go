@@ -13,6 +13,8 @@ import (
 	"github.com/victor-trapp/ktrapp/internal/provider"
 )
 
+const vmJournalKey = "j"
+
 // listSpec says what a list shows. Drill-downs are the same list with a
 // narrower spec, like the pods on one node.
 type listSpec struct {
@@ -213,6 +215,10 @@ func (v *listView) Update(a *App, msg tea.Msg) (bool, tea.Cmd) {
 		return true, nil
 	case tea.KeyMsg:
 		key := msg.String()
+		// On VMs, j opens the journal before table navigation can consume it.
+		if v.spec.kind == "vms" && key == vmJournalKey {
+			return v.handleKey(a, key)
+		}
 		if v.tbl.handleNav(key, max(1, a.bodyHeight()-2)) {
 			return true, nil
 		}
@@ -518,7 +524,7 @@ func (v *listView) Hints(a *App) []hint {
 		add("enter", "open")
 		add("d", "config")
 		danger("s", "shell")
-		add("l", "journal")
+		add(vmJournalKey, "journal")
 		danger("t", "top")
 		if !a.opt.ReadOnly {
 			add("U", "start")

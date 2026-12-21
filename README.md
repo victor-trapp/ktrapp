@@ -165,7 +165,7 @@ look, skip the first command and use `PVEAuditor` as the role in the third.
 
 ### 3. SSH to the VMs
 
-Skip this if you don't need a shell on them. <kbd>s</kbd>, <kbd>l</kbd> and <kbd>t</kbd> on a
+Skip this if you don't need a shell on them. <kbd>s</kbd>, <kbd>j</kbd> and <kbd>t</kbd> on a
 VM use your own `ssh`, so if `ssh <vm-name>` works, they work.
 
 Your `~/.ssh/config` always wins. For a VM it doesn't know, ktrapp fills in:
@@ -228,7 +228,7 @@ The broken ones are at the top. Some things you'll probably want to do:
 | see why it crashed last time | <kbd>p</kbd> on the pod |
 | get a shell in a pod | <kbd>s</kbd> on the pod |
 | get a shell on a VM | <kbd>3</kbd>, select it, <kbd>s</kbd> |
-| follow a VM's journal | <kbd>3</kbd>, select it, <kbd>l</kbd>, and <kbd>ctrl+c</kbd> to come back |
+| follow a VM's journal | <kbd>3</kbd>, select it, <kbd>j</kbd>, and <kbd>ctrl+c</kbd> to come back |
 | see what's using a VM's CPU | <kbd>3</kbd>, select it, <kbd>t</kbd> for htop, or top if there's no htop |
 | find something in a list | <kbd>/</kbd> and type part of the name |
 | see only one namespace | `:ns my-namespace`, and `:ns all` to go back |
@@ -276,7 +276,8 @@ Press <kbd>?</kbd> in the app to see them all.
 | Key | What it does |
 |---|---|
 | <kbd>s</kbd> | shell, over ssh |
-| <kbd>l</kbd> | follow the journal |
+| <kbd>j</kbd> | follow the journal |
+| <kbd>↓</kbd> | move down one VM |
 | <kbd>t</kbd> | htop, or top |
 | <kbd>U</kbd> | start |
 | <kbd>D</kbd> | shut down, draining it first if it's a node |

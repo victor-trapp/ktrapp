@@ -108,7 +108,7 @@ func (v *listView) handleKey(a *App, key string) (bool, tea.Cmd) {
 			return true, a.push(newVMDescribe(vm))
 		case "s":
 			return true, a.onGuest(vm, provider.GuestShell)
-		case "l":
+		case vmJournalKey:
 			return true, a.onGuest(vm, provider.GuestJournal)
 		case "t":
 			return true, a.onGuest(vm, provider.GuestTop)

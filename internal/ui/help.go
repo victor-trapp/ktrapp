@@ -17,7 +17,7 @@ func (a *App) helpSections() []helpSection {
 		{"Getting around", []hint{
 			{key: "1 - 7", label: "go to a view"}, {key: "tab", label: "next view; shift+tab goes back"},
 			{key: "enter", label: "open what is selected"}, {key: "esc", label: "back, or clear the filter"},
-			{key: "↑ ↓  j k", label: "move"}, {key: "pgup pgdn", label: "a page at a time"}, {key: "g G", label: "first, last"},
+			{key: "↑ ↓  j k", label: "move (j opens the VM journal)"}, {key: "pgup pgdn", label: "a page at a time"}, {key: "g G", label: "first, last"},
 			{key: "q", label: "back; quits from the first view"},
 		}},
 		{"Finding things", []hint{
@@ -37,7 +37,7 @@ func (a *App) helpSections() []helpSection {
 			{key: "ctrl+d", label: "delete", danger: true}, {key: "ctrl+k", label: "kill a pod, no grace period", danger: true},
 		}},
 		{"Virtual machines", []hint{
-			{key: "s", label: "shell, over ssh", danger: true}, {key: "l", label: "journal, ctrl+c is back"},
+			{key: "s", label: "shell, over ssh", danger: true}, {key: vmJournalKey, label: "journal, ctrl+c is back"},
 			{key: "t", label: "htop, or top", danger: true},
 			{key: "U", label: "start"}, {key: "D", label: "shut down", danger: true}, {key: "R", label: "reboot", danger: true},
 			{key: "D R", label: "on a node: drain it first"},
