@@ -58,7 +58,10 @@ type table struct {
 	sortCol int // -1 means the order the rows came in
 	sortRev bool
 
-	widths []int // computed at render time
+	layoutWidth int
+	widths      []int // computed at render time
+	keys        []sortKey
+	keyCol      int
 }
 
 func newTable() table { return table{sortCol: -1} }
@@ -71,6 +74,7 @@ func (t *table) setData(cols []column, rows []row) {
 	}
 	t.cols = cols
 	t.rows = rows
+	t.keys = nil
 	for i := range t.rows {
 		var b strings.Builder
 		for _, c := range t.rows[i].cells {
@@ -117,6 +121,7 @@ func (t *table) reverseSort() {
 }
 
 func (t *table) rebuild() {
+	t.layoutWidth = 0
 	t.view = t.view[:0]
 	terms, negate := parseFilter(t.filter)
 	for i, r := range t.rows {
@@ -126,11 +131,20 @@ func (t *table) rebuild() {
 	}
 
 	if c := t.sortCol; c >= 0 && c < len(t.cols) {
+		// Parse each cell at most once per data/column change. Reversing
+		// and filtering reuse the keys, and ties retain their source order.
+		if t.keys == nil || t.keyCol != c {
+			t.keys = make([]sortKey, len(t.rows))
+			t.keyCol = c
+			for i := range t.rows {
+				t.keys[i] = keyFor(t.cellText(i, c))
+			}
+		}
 		sort.SliceStable(t.view, func(a, b int) bool {
 			if t.sortRev {
 				a, b = b, a
 			}
-			return cellLess(t.cellText(t.view[a], c), t.cellText(t.view[b], c))
+			return t.keys[t.view[a]].less(t.keys[t.view[b]])
 		})
 	}
 
@@ -154,18 +168,30 @@ func (t *table) cellText(ri, c int) string {
 	return ""
 }
 
-func cellLess(a, b string) bool {
-	av, aok := sortValue(a)
-	bv, bok := sortValue(b)
-	switch {
-	case aok && bok:
-		return av < bv
-	case aok != bok:
-		return aok // numbers before text
-	default:
-		return strings.ToLower(a) < strings.ToLower(b)
-	}
+type sortKey struct {
+	number  float64
+	numeric bool
+	text    string
 }
+
+func keyFor(s string) sortKey {
+	if v, ok := sortValue(s); ok {
+		return sortKey{number: v, numeric: true}
+	}
+	return sortKey{text: strings.ToLower(s)}
+}
+
+func (a sortKey) less(b sortKey) bool {
+	if a.numeric != b.numeric {
+		return a.numeric
+	}
+	if a.numeric {
+		return a.number < b.number
+	}
+	return a.text < b.text
+}
+
+func cellLess(a, b string) bool { return keyFor(a).less(keyFor(b)) }
 
 // parseFilter splits "web !kube" style input. A leading "!" inverts the
 // whole filter.
@@ -248,6 +274,11 @@ func (t *table) handleNav(key string, page int) bool {
 
 // layout computes column widths for the available width.
 func (t *table) layout(width int) {
+	// Navigation and animation do not change the sampled cells.
+	if t.layoutWidth == width && width > 0 {
+		return
+	}
+	t.layoutWidth = width
 	const gap = 2
 	n := len(t.cols)
 	w := make([]int, n)
