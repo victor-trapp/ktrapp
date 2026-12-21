@@ -284,7 +284,7 @@ A reboot waits for the node to be Ready again and uncordons it. A shut-down node
 cordoned, so press <kbd>c</kbd> on it once it's back. A pod with no controller stops the drain
 before anything is evicted, because nothing would bring it back. If the drain fails or takes
 over 5 minutes, the VM isn't touched and the node is uncordoned again. For this your
-kubeconfig user needs to patch nodes and create `pods/eviction`.
+kubeconfig user needs to list pods in every namespace, patch nodes and create `pods/eviction`.
 
 It won't delete namespaces, CRDs, volumes or nodes at all, and it can't force stop or
 destroy a VM. Use kubectl or the Proxmox UI for those.
