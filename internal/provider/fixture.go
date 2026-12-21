@@ -342,6 +342,12 @@ func (c *FixtureCluster) Fetch(ctx context.Context) Snapshot {
 func (f *Fixture) settle() {
 	for i := range f.pods {
 		p := &f.pods[i]
+		// A crashlooping container is started again every five minutes, the
+		// longest back-off, and fails again.
+		if p.Waiting == "CrashLoopBackOff" && time.Since(p.LastTerminatedAt) >= 5*time.Minute {
+			p.Restarts++
+			p.LastTerminatedAt = time.Now()
+		}
 		if p.Phase == "Pending" && p.Status == "ContainerCreating" && time.Since(p.Created) > 4*time.Second {
 			p.Phase, p.Status, p.ReadyN, p.Waiting = "Running", "Running", p.TotalN, ""
 			p.NotReadySince = time.Time{}
@@ -364,8 +370,11 @@ func (h *FixtureHypervisor) Fetch(ctx context.Context) Snapshot {
 	snap := Snapshot{TakenAt: time.Now()}
 	snap.Meta.ProxmoxName = h.Name()
 	snap.Meta.PVEVersion = "8.4.6"
-	snap.Hosts = append(snap.Hosts, f.hosts...)
 	t := float64(time.Now().UnixMilli()) / 7000
+	for _, x := range f.hosts {
+		x.CPU = math.Max(0, x.CPU*(1+0.25*math.Sin(t+float64(len(x.Name)))))
+		snap.Hosts = append(snap.Hosts, x)
+	}
 	for _, vm := range f.vms {
 		if vm.Status == "running" {
 			vm.CPU = math.Max(0, vm.CPU*(1+0.3*math.Sin(t+float64(vm.ID))))

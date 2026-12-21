@@ -403,8 +403,15 @@ func (v *solarView) panel(a *App, w, h int) []string {
 	var out []string
 	add := func(s ...string) { out = append(out, s...) }
 	section := func(title string) { add("", wd.style().Bold(true).Render(strings.ToUpper(title))) }
-	meter := func(label string, f float64, detail string) string {
-		return "  " + sMuted.Render(pad(label, 5)) + gauge(f, 10) + "  " + sMuted.Render(detail)
+	// A meter is a gauge until there is enough history to draw the last
+	// stretch instead, with the newest on the right.
+	drawn := false
+	meter := func(label, key string, f float64, detail string) string {
+		g := gauge(f, 10)
+		if line := a.graph(key, 10); line != "" {
+			g, drawn = line+" "+loadStyle(f).Render(fmt.Sprintf("%3.0f%%", f*100)), true
+		}
+		return "  " + sMuted.Render(pad(label, 5)) + g + "  " + sMuted.Render(detail)
 	}
 	head := func(h provider.Health, name, detail string) string {
 		return healthStyle(h).Render(healthGlyph(h)) + " " + sBold.Render(truncate(name, w-4)) + " " + sMuted.Render(detail)
@@ -433,23 +440,23 @@ func (v *solarView) panel(a *App, w, h int) []string {
 		add("")
 		for _, x := range a.snap.Hosts {
 			add(head(x.Health, x.Name, "up "+provider.ShortDuration(x.Uptime)),
-				meter("CPU", x.CPU, fmt.Sprintf("%d cores", x.MaxCPU)),
-				meter("MEM", ratio(x.Mem, x.MaxMem), humanBytes(x.Mem)+"/"+humanBytes(x.MaxMem)))
+				meter("CPU", hostKey(x.Name, "cpu"), x.CPU, fmt.Sprintf("%d cores", x.MaxCPU)),
+				meter("MEM", hostKey(x.Name, "mem"), ratio(x.Mem, x.MaxMem), humanBytes(x.Mem)+"/"+humanBytes(x.MaxMem)))
 		}
 		for _, x := range a.snap.Nodes {
 			add(head(x.Health, x.Name, worlds["nodes"].icon))
 			if x.HasMetrics {
-				add(meter("CPU", ratio(x.CPUUsed, x.CPUAlloc), millicores(x.CPUUsed)),
-					meter("MEM", ratio(x.MemUsed, x.MemAlloc), humanBytes(x.MemUsed)+"/"+humanBytes(x.MemAlloc)))
+				add(meter("CPU", nodeKey(x.Name, "cpu"), ratio(x.CPUUsed, x.CPUAlloc), millicores(x.CPUUsed)),
+					meter("MEM", nodeKey(x.Name, "mem"), ratio(x.MemUsed, x.MemAlloc), humanBytes(x.MemUsed)+"/"+humanBytes(x.MemAlloc)))
 			}
 		}
 
 	case "hosts":
 		for _, x := range a.snap.Hosts {
 			add(head(x.Health, x.Name, x.Status+" · up "+provider.ShortDuration(x.Uptime)),
-				meter("CPU", x.CPU, fmt.Sprintf("%d cores", x.MaxCPU)),
-				meter("MEM", ratio(x.Mem, x.MaxMem), humanBytes(x.Mem)+"/"+humanBytes(x.MaxMem)),
-				meter("ROOT", ratio(x.Disk, x.MaxDisk), humanBytes(x.Disk)+"/"+humanBytes(x.MaxDisk)))
+				meter("CPU", hostKey(x.Name, "cpu"), x.CPU, fmt.Sprintf("%d cores", x.MaxCPU)),
+				meter("MEM", hostKey(x.Name, "mem"), ratio(x.Mem, x.MaxMem), humanBytes(x.Mem)+"/"+humanBytes(x.MaxMem)),
+				meter("ROOT", "", ratio(x.Disk, x.MaxDisk), humanBytes(x.Disk)+"/"+humanBytes(x.MaxDisk)))
 			for _, s := range x.Storage {
 				add("  " + sMuted.Render(pad(truncate(s.Name, 14), 15)) + gauge(ratio(s.Used, s.Total), 6) + " " + sMuted.Render(humanBytes(s.Total)))
 			}
@@ -457,8 +464,16 @@ func (v *solarView) panel(a *App, w, h int) []string {
 		}
 
 	case "vms":
+		// With room, each VM gets a small graph of its CPU.
+		const graphW = 8
+		withGraph := w >= 44
 		nameW := w - 18
-		add(sMuted.Render(pad("", nameW+2) + " CPU   MEM"))
+		if withGraph {
+			nameW -= graphW + 1
+			add(sMuted.Render(pad("", nameW+3) + pad("CPU", graphW+5) + "   MEM"))
+		} else {
+			add(sMuted.Render(pad("", nameW+2) + " CPU   MEM"))
+		}
 		host := ""
 		vms := append([]provider.VM(nil), a.snap.VMs...)
 		sort.SliceStable(vms, func(i, j int) bool { return vms[i].Host < vms[j].Host })
@@ -474,6 +489,15 @@ func (v *solarView) panel(a *App, w, h int) []string {
 			line := "  " + healthStyle(x.Health).Render(healthGlyph(x.Health)) + " " + sText.Render(fit(label, nameW-2))
 			if x.Status == "running" {
 				m := ratio(x.Mem, x.MaxMem)
+				if withGraph {
+					g := a.graph(vmKey(x, "cpu"), graphW)
+					if g == "" {
+						g = strings.Repeat(" ", graphW)
+					} else {
+						drawn = true
+					}
+					line += " " + g
+				}
 				line += loadStyle(x.CPU).Render(fmt.Sprintf("%5s", pct(x.CPU))) + " " + loadStyle(m).Render(fmt.Sprintf("%5s", pct(m)))
 			} else {
 				line += sMuted.Render("  " + x.Status)
@@ -486,8 +510,8 @@ func (v *solarView) panel(a *App, w, h int) []string {
 			ok, warn, down := podCounts(a.snap.Pods, x.Name)
 			add(head(x.Health, x.Name, x.Status), "  "+sMuted.Render(truncate(x.Roles+" · "+x.Version+" · "+x.Internal, w-2)))
 			if x.HasMetrics {
-				add(meter("CPU", ratio(x.CPUUsed, x.CPUAlloc), millicores(x.CPUUsed)+"/"+millicores(x.CPUAlloc)),
-					meter("MEM", ratio(x.MemUsed, x.MemAlloc), humanBytes(x.MemUsed)+"/"+humanBytes(x.MemAlloc)))
+				add(meter("CPU", nodeKey(x.Name, "cpu"), ratio(x.CPUUsed, x.CPUAlloc), millicores(x.CPUUsed)+"/"+millicores(x.CPUAlloc)),
+					meter("MEM", nodeKey(x.Name, "mem"), ratio(x.MemUsed, x.MemAlloc), humanBytes(x.MemUsed)+"/"+humanBytes(x.MemAlloc)))
 			}
 			add("  "+sMuted.Render("pods ")+healthTally(ok, warn, down), "")
 		}
@@ -498,8 +522,14 @@ func (v *solarView) panel(a *App, w, h int) []string {
 			section("needs a look")
 			for _, p := range a.snap.Pods {
 				if p.Health == provider.HealthDown || p.Health == provider.HealthWarning {
+					// Whether it is still restarting matters more than how
+					// often it ever did.
+					detail := healthStyle(p.Health).Render(p.Status + " " + p.Ready())
+					if t := a.restartTrend(p); t != "" && p.Restarts > 0 {
+						detail += sMuted.Render(" · " + t)
+					}
 					add(healthStyle(p.Health).Render(healthGlyph(p.Health))+" "+sText.Render(truncateMiddle(p.Namespace+"/"+p.Name, w-2)),
-						"  "+healthStyle(p.Health).Render(truncate(p.Status+" "+p.Ready(), w-2)))
+						"  "+truncate(detail, w-2))
 				}
 			}
 		}
@@ -528,6 +558,9 @@ func (v *solarView) panel(a *App, w, h int) []string {
 		}
 	}
 
+	if drawn {
+		add("", sFaint.Render("graphs: the last "+spanText(a.graphSpan(10))+", newest on the right"))
+	}
 	if len(out) > h {
 		out = append(out[:max(0, h-1)], sMuted.Render("… enter to see everything"))
 	}

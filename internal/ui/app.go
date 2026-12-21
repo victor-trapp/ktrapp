@@ -153,6 +153,7 @@ type App struct {
 
 	job     *nodeJob // a node being drained and rebooted, if any
 	nextJob int
+	hist    history // the last half hour of figures, for the graphs
 
 	width, height int
 	started       time.Time
@@ -367,6 +368,7 @@ func (a *App) useCluster(k provider.Cluster, view, note string) tea.Cmd {
 	if a.kube == nil || k.Context() != a.kube.Context() {
 		a.gen++
 		a.resources, a.discovering = nil, false
+		a.hist.forget("node/", "pod/")
 	}
 	a.kube = k
 	a.dialog, a.prompt = nil, nil
